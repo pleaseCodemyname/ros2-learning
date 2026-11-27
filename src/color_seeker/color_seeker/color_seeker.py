@@ -32,12 +32,14 @@ class ColorSeeker(Node):
         self.nav_client = ActionClient(self, NavigateToPose, '/navigate_to_pose', callback_group=ReentrantCallbackGroup())
         self.bridge = CvBridge()
         self.action_server = ActionServer(self, GoToColor, "go_to_color", self.execute_callback, callback_group=ReentrantCallbackGroup(), cancel_callback=self.cancel_callback)
-        self.declare_parameter("stop_count", 49000)
+        self.declare_parameter("stop_count", 70000)
         self.declare_parameter("turn_speed", 0.3)
         self.declare_parameter("forward_speed", 0.2)
         self.declare_parameter("detector", "color", ParameterDescriptor(read_only=True)) # param set 거절됨
         self.declare_parameter("search_turn_speed", 1.0)
         self.declare_parameter("search_time", 10.0)
+        self.declare_parameter("stop_distance", 0.45) # 기본값(라이다 기준)
+        self.stop_offsets = {"office_chair": 0.43} # 라이다가 못 보는만큼 더
         self.tf_buffer = Buffer() # Buffer는 들어온 tf를 쌓아두는 곳
         self.tf_listener = TransformListener(self.tf_buffer, self) # TransformListener는 /tf를 구독해서 Buffer에 넣어 줌
         self.target_color = None
@@ -58,7 +60,7 @@ class ColorSeeker(Node):
         self.seen_yaw = {}
         self.target_yaw = None # 0개 갈래와 멈춤 갈래: 각각 publish 전에 self.target_yaw = None 추가 b/c odometry가 예전 방향으로 계속 조종하지 않게 | cx 갈래: 1단계의 지역 변수 target_yaw를 self.target_yaw에 저장. 그 아래 cx로 왼쪽/오른쪽/직진을 정하고 publish하던 부분은 지움. 이제 그 일은 odometry 콜백이 함
         self.detector = self.get_parameter("detector").value
-        self.nav_distance = 0.0
+        self.nav_distance = 0.0        
         if self.detector == "owlv2":
             start = time.perf_counter()
             name = "google/owlv2-base-patch16-ensemble"
@@ -115,6 +117,7 @@ class ColorSeeker(Node):
         if self.target_color is None or self.arrived == True:
             return
         stop_count = self.get_parameter("stop_count").value
+        stop_distance = self.get_parameter("stop_distance").value
         turn_speed = self.get_parameter("turn_speed").value
         search_turn_speed = self.get_parameter("search_turn_speed").value
         forward_speed = self.get_parameter("forward_speed").value
@@ -125,6 +128,7 @@ class ColorSeeker(Node):
             cmd = Twist()
             self.publisher_.publish(cmd)
             return 
+        distance = math.inf
         if self.detector == "owlv2":
             if color not in found:
                 area = 0
@@ -133,6 +137,7 @@ class ColorSeeker(Node):
                 xmin, ymin, xmax, ymax = box.tolist()
                 cx = (xmin + xmax) / 2
                 area = int(xmax - xmin) * int(ymax - ymin)
+                distance, _ = self.measure(xmin, xmax, capture_scan)
                 self.target_yaw = capture_yaw + (160 - cx) / 320 * 1.047
                 self.get_logger().info(f"cx: {cx:.0f}, target_yaw: {self.target_yaw:.2f}", throttle_duration_sec=1.0) # .0f = 소수점 아래 0자리, .2f: 소수점 아래 2자리까지만 보여주는 형식
         else:
@@ -149,11 +154,12 @@ class ColorSeeker(Node):
                 left = stats[biggest, cv2.CC_STAT_LEFT]
                 width = stats[biggest, cv2.CC_STAT_WIDTH]
                 right = left + width - 1
+                distance, _ = self.measure(left, right, capture_scan) # _ 는 칸 번호는 안쓴다는 뜻
                 self.save_pos(color, left, right, map_pose, capture_scan)
                 self.target_yaw = capture_yaw + (160 - cx) / 320 * 1.047
                 self.get_logger().info(f"cx: {cx:.0f}, target_yaw: {self.target_yaw:.2f}", throttle_duration_sec=1.0) # .0f = 소수점 아래 0자리, .2f: 소수점 아래 2자리까지만 보여주는 형식
         self.pixel_count = area # 사진마다 칸 수를 수첩에 적음(지금까지 계산한 칸 수)
-        self.get_logger().info(f"{area}", throttle_duration_sec=1.0) # 8950: 로봇 카메라 사진 한 장 안에서 빨간 범위를 통과한 픽셀(칸)수. 가로320칸, 세로 240칸 모두 76800칸(URDF 센서에 적은 <width><height>)
+        self.get_logger().info(f"{area}, {distance:.2f}", throttle_duration_sec=1.0) # 8950: 로봇 카메라 사진 한 장 안에서 빨간 범위를 통과한 픽셀(칸)수. 가로320칸, 세로 240칸 모두 76800칸(URDF 센서에 적은 <width><height>)
         cmd = Twist()
         if area == 0: # 빨간 칸 0개: 제자리에서 왼쪽으로 천천히 회전
             if color in self.seen_yaw: # 기억이 있으면
@@ -172,7 +178,7 @@ class ColorSeeker(Node):
             self.target_yaw = None
             self.publisher_.publish(cmd)
             return
-        elif area > stop_count: # 빨간 칸 stop_count(기본 49000)초과: 멈춤 | 320 * 240 = 76,800칸(카메라의 절반 이상이 빨간색으로 가득차면)
+        elif distance < (stop_distance + self.stop_offsets.get(color, 0.0)) or area > stop_count:
             self.target_yaw = None
             self.arrived = True # 멈추는 순간 도착을 표시
             self.publisher_.publish(cmd) # 빨간 칸이 많음 = 아주 가까움: 멈춤
@@ -282,26 +288,14 @@ class ColorSeeker(Node):
         self.scan = msg
 
     def save_pos(self, name, x_left, x_right, map_pose, scan):
-        angle_left = (160 - x_left) / 320 * 1.047
-        angle_right = (160 - x_right) / 320 * 1.047
-        if scan is not None:
-            num_left = round((angle_left - scan.angle_min)/ scan.angle_increment)
-            num_right = round((angle_right - scan.angle_min)/ scan.angle_increment)
-            distance = math.inf
-            space_num = None
-            for i in range(num_right, num_left + 1):
-                r = scan.ranges[i]
-                if math.isfinite(r) and r < distance:
-                    distance = r
-                    space_num = i
-            self.get_logger().debug(f"범위: {num_right}~{num_left}, 고른칸: {space_num}, 거리: {distance}", throttle_duration_sec=1.0)
-            if math.isfinite(distance) and map_pose is not None:
-                map_x, map_y, map_yaw = map_pose
-                angle = scan.angle_min + space_num * scan.angle_increment
-                box_x = map_x + distance * math.cos(map_yaw + angle)
-                box_y = map_y + distance * math.sin(map_yaw + angle)
-                self.seen_pos[name] = (box_x, box_y)
-                self.get_logger().debug(f"{name} 위치: ({box_x:.2f}, {box_y:.2f})", throttle_duration_sec=1.0)
+        distance, space_num = self.measure(x_left, x_right, scan)
+        if math.isfinite(distance) and map_pose is not None:
+            map_x, map_y, map_yaw = map_pose
+            angle = scan.angle_min + space_num * scan.angle_increment
+            box_x = map_x + distance * math.cos(map_yaw + angle)
+            box_y = map_y + distance * math.sin(map_yaw + angle)
+            self.seen_pos[name] = (box_x, box_y)
+            self.get_logger().debug(f"{name} 위치: ({box_x:.2f}, {box_y:.2f})", throttle_duration_sec=1.0)
 
     def get_map_pose(self):
         try:
@@ -372,6 +366,23 @@ class ColorSeeker(Node):
         status = self.nav_to(gx, gy, yaw, goal_handle)
         self.get_logger().info(f"Nav2 결과: {status}")
         return status
+
+    def measure(self, x_left, x_right, scan):
+        if scan is None:
+            return math.inf, None
+        angle_left = (160 - x_left) / 320 * 1.047
+        angle_right = (160 - x_right) / 320 * 1.047
+        num_left = round((angle_left - scan.angle_min)/ scan.angle_increment)
+        num_right = round((angle_right - scan.angle_min)/ scan.angle_increment)
+        distance = math.inf
+        space_num = None
+        for i in range(num_right, num_left + 1):
+            r = scan.ranges[i]
+            if math.isfinite(r) and r < distance:
+                distance = r
+                space_num = i
+        self.get_logger().debug(f"범위: {num_right}~{num_left}, 고른칸: {space_num}, 거리: {distance}", throttle_duration_sec=1.0)
+        return distance, space_num
 
 def main(args=None):
     rclpy.init(args=args)
