@@ -62,6 +62,7 @@ class ColorSeeker(Node):
         self.target_yaw = None # 0개 갈래와 멈춤 갈래: 각각 publish 전에 self.target_yaw = None 추가 b/c odometry가 예전 방향으로 계속 조종하지 않게 | cx 갈래: 1단계의 지역 변수 target_yaw를 self.target_yaw에 저장. 그 아래 cx로 왼쪽/오른쪽/직진을 정하고 publish하던 부분은 지움. 이제 그 일은 odometry 콜백이 함
         self.detector = self.get_parameter("detector").value
         self.nav_distance = 0.0        
+        self.miss_count = 0
         if self.detector == "owlv2":
             start = time.perf_counter()
             name = "google/owlv2-base-patch16-ensemble"
@@ -140,6 +141,7 @@ class ColorSeeker(Node):
                 area = int(xmax - xmin) * int(ymax - ymin)
                 distance, _ = self.measure(xmin, xmax, capture_scan)
                 self.last_distance = distance
+                self.miss_count = 0
                 self.target_yaw = capture_yaw + (160 - cx) / 320 * 1.047
                 self.get_logger().info(f"cx: {cx:.0f}, target_yaw: {self.target_yaw:.2f}", throttle_duration_sec=1.0) # .0f = 소수점 아래 0자리, .2f: 소수점 아래 2자리까지만 보여주는 형식
         else:
@@ -158,18 +160,23 @@ class ColorSeeker(Node):
                 right = left + width - 1
                 distance, _ = self.measure(left, right, capture_scan) # _ 는 칸 번호는 안쓴다는 뜻
                 self.last_distance = distance
+                self.miss_count = 0
                 self.save_pos(color, left, right, map_pose, capture_scan)
                 self.target_yaw = capture_yaw + (160 - cx) / 320 * 1.047
                 self.get_logger().info(f"cx: {cx:.0f}, target_yaw: {self.target_yaw:.2f}", throttle_duration_sec=1.0) # .0f = 소수점 아래 0자리, .2f: 소수점 아래 2자리까지만 보여주는 형식
         self.pixel_count = area # 사진마다 칸 수를 수첩에 적음(지금까지 계산한 칸 수)
         self.get_logger().info(f"{area}, {distance:.2f}", throttle_duration_sec=1.0) # 8950: 로봇 카메라 사진 한 장 안에서 빨간 범위를 통과한 픽셀(칸)수. 가로320칸, 세로 240칸 모두 76800칸(URDF 센서에 적은 <width><height>)
         cmd = Twist()
+        stop_at = stop_distance + self.stop_offsets.get(color, 0.0)
         if area == 0: # 빨간 칸 0개: 제자리에서 왼쪽으로 천천히 회전
-            if self.last_distance is not None and self.last_distance < 1.0: 
+            if self.target_yaw is not None and self.miss_count < 3:
+                self.miss_count += 1 
+                return # target_yaw를 남겨 둠 -> odometry 콜백이 그 방향으로 계속 감
+            if self.last_distance is not None and self.last_distance < stop_at + 0.5:
                 front, _ = self.measure(140, 180, capture_scan) # 정면 +-20칸
                 self.last_distance = front
                 self.get_logger().info(f"놓침, 정면 라이다 {front:.2f}", throttle_duration_sec=1.0)
-                if front < (stop_distance + self.stop_offsets.get(color, 0.0)):
+                if front < stop_at:
                     self.target_yaw = None
                     self.arrived = True # 멈추는 순간 도착을 표시
                     self.publisher_.publish(cmd) # 정면 라이다가 멈출 거리 안: 멈춤
@@ -191,13 +198,14 @@ class ColorSeeker(Node):
             self.target_yaw = None
             self.publisher_.publish(cmd)
             return
-        elif distance < (stop_distance + self.stop_offsets.get(color, 0.0)) or area > stop_count:
+        elif distance < stop_at or area > stop_count:
             self.target_yaw = None
             self.arrived = True # 멈추는 순간 도착을 표시
             self.publisher_.publish(cmd) # 빨간 칸이 많음 = 아주 가까움: 멈춤
             return
 
     def execute_callback(self, goal_handle):
+        self.miss_count = 0
         if goal_handle.request.color not in self.targets:
             self.get_logger().warn(f"{goal_handle.request.color}: red, blue, green 중 하나여야 합니다.")
             goal_handle.abort()
