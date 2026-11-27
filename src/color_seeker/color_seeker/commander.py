@@ -53,25 +53,32 @@ class Commander(Node):
 def choose_color(command):
     # 괄호 안에 문자열을 나란히 쓰면 하나로 이어 붙음(줄 사이에 쉼표 없음). 줄바꿈은 각 줄 끝의 \n
     prompt = (
-        "You control a robot that drives to a colored box. Read the Korean command and decide what the robot should do.\n"
-        "- Answer the colors the robot should go to: red, blue, or green.\n"
-        "- If the command says NOT to go to a color (말고, 아니라, 가지 마), leave that color out of the list completely. The list has only colors the robot should actually visit.\n"
+"You control a robot. Read the Korean command and decide where the robot should go.\n"
+        "Places the robot can go:\n"
+        "- red: the red box (빨간색, 딸기색 ...)\n"
+        "- blue: the blue box (파란색, 하늘색, 바다색 ...)\n"
+        "- green: the green box (초록색, 풀색, 잔디색 ...)\n"
+        "- fire_extinguisher: 소화기\n"
+        "- traffic_cone: 공사 콘, 고깔, 라바콘\n"
+        "- office_chair: 의자\n"
+        "Rules:\n"
+        "- If the command names one of the objects above, answer that object, even if a color word is also there.\n"
+        "- A color word without one of those objects means the box of that color.\n"
+        "- If the command says NOT to go somewhere (말고, 아니라, 가지 마), leave it out of the list completely.\n"
         "- If the command means stop or wait (멈춰, 그만, 서, 기다려, 대기), answer stop.\n"
-        "- Only red, blue, and green boxes exist. Any other color (yellow, purple, orange, black, white, ...) -> unknown.\n"
-        "- If the command is not about going to a color at all, answer unknown. Do not guess a color.\n"
-        "Answer a list of colors in the order the robot should visit them. Each item is one of: red, blue, green, unknown, or stop.\n"
+        "- Any other color (yellow, purple, ...) or other object that is not in the list (책상, 문, 사람, ...) -> unknown. Do not guess.\n"
+        "- If the command is not about going somewhere, answer unknown.\n"
+        "Usually the answer has one item. Use more items only when the command asks to visit several places in order.\n"
+        "For each place the command mentions, write the Korean words for it (words), which target it is (target), and whether the robot should go there (visit: false if the command says not to go). "
+        "A color word together with an object (빨간 고깔) is ONE place: the object.\n"
         "Examples:\n"
-        "빨간 컵으로 가 -> ['red']\n"
-        "하늘색 공 찾아 -> ['blue']\n"
-        "풀색 상자 -> ['green']\n"
-        "노란 거 -> ['unknown']\n"
-        "주황색 공으로 가 -> ['unknown']\n"
-        "뭐 하고 있어? -> ['unknown']\n"
-        "파란 거 말고 초록 상자로 -> ['green']\n"
-        "빨강 아니라 하늘색 -> ['blue']\n"
-        "그만 -> ['stop']\n"
-        "잠시 대기 -> ['stop']\n"
-        "빨간거 갔다가 초록으로 -> ['red', 'green']\n"
+        "빨간 컵으로 가 -> [{words: 빨간 컵, target: red, visit: true}]\n"
+        "노란 거 -> [{words: 노란 거, target: unknown, visit: true}]\n"
+        "파란 거 말고 초록 상자로 -> [{words: 파란 거, target: blue, visit: false}, {words: 초록 상자, target: green, visit: true}]\n"
+        "그만 -> [{words: 그만, target: stop, visit: true}]\n"
+        "빨간거 갔다가 초록으로 -> [{words: 빨간거, target: red, visit: true}, {words: 초록, target: green, visit: true}]\n"
+        "주황 고깔 갔다가 파란 상자 -> [{words: 주황 고깔, target: traffic_cone, visit: true}, {words: 파란 상자, target: blue, visit: true}]\n"
+        "책상으로 가 -> [{words: 책상, target: unknown, visit: true}]\n"
         f"Sentence: {command}"
     )
     body = {
@@ -81,9 +88,22 @@ def choose_color(command):
             "options": {"temperature": 0},
             "format": {
                 "type": "object",
-                "properties": {"colors": {"type": "array", "items": {"type": "string", "enum": ["red", "blue", "green", "unknown", "stop"]}}},
-                "required": ["colors"]
+                "properties": {
+                    "places": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "words": {"type": "string"},
+                                "target": {"type": "string", "enum": ["red", "blue", "green", "fire_extinguisher", "traffic_cone", "office_chair", "unknown", "stop"]},
+                                "visit": {"type": "boolean"},
+                            },
+                            "required": ["words", "target", "visit"],
                         },
+                    },
+                },
+                "required": ["places"],
+            },
             "keep_alive": "30m",
             }
     try:
@@ -91,7 +111,13 @@ def choose_color(command):
         data = http_response.json() # http_response.json()으로 그 body(json)를 딕셔너리로 바꿈
         answer_text = data["response"] # data에서 response칸을 꺼냄, 그런데 아직 문자열임 '{ "color": "blue" }, 
         # print(f'토큰: {data["eval_count"]}, 시간: {data["eval_duration"]/1e9}, 답: {answer_text!r}')
-        colors = json.loads(answer_text)["colors"] # 그 문자열을 딕셔너리 {"colors": ["blue"]}로 바꾸고(loads), ["colors"]로 ["blue"]를 꺼낸 것
+        places = json.loads(answer_text)["places"]
+        colors = []
+        for place in places:
+            if place["visit"]:
+                colors.append(place["target"])
+        if len(colors) == 0:
+            colors = ["unknown"]
         return colors
     except requests.exceptions.RequestException: # RequestException은 requests 에러들의 부모클래스. 그래서 ConnectionError(꺼짐)뿐 아니라 Timeout(30초 초과)도 같이 잡힘
         return None # None = 답이 없다고 돌려주는 값. unknown은 "LLM이 보고 모르겠다고 함"이고, None은 "LLM에 물어보지도 못함"임
