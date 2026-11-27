@@ -8,7 +8,7 @@ processor = Owlv2Processor.from_pretrained(name)
 model = Owlv2ForObjectDetection.from_pretrained(name).to("cuda") # .to("cuda"): 모델 숫자를 GPU 메모리로 옮김. pipeline의 devcie=0이 해주던 일
 
 image = Image.open("/tmp/frame.png")
-labels = [["red box", "blue box"]] # 대괄호가 두겹. 사진 여러 장을 한 번에 넣을 수 있게 만든 함수라, "사진 1장에 대한 글 목록"을 바깥 목록에 한 번 더 사용.
+labels = [["fire extinguisher", "traffic cone", "office chair"]] # 대괄호가 두겹. 사진 여러 장을 한 번에 넣을 수 있게 만든 함수라, "사진 1장에 대한 글 목록"을 바깥 목록에 한 번 더 사용.
 for _ in range(5):
     start = time.perf_counter()
     inputs = processor(text=labels, images=image, return_tensors="pt").to("cuda") # return_tensors="pt": 결과를 PyTorch 텐서(GPU에 올릴 수 있는 숫자표)로 달라는 뜻 | 입력에도 .to("cuda"): 모델이 GPU에 있으니 입력 숫자도 GPU로 옮겨야함. 둘 중 하나라도 빠지면 "다른 장치에 있다"는 에러가 남.
@@ -19,20 +19,13 @@ for _ in range(5):
     print(time.perf_counter() - start)
     # print(results)
 
-target = "blue box"
-best = None # (가장 좋은 점수의 box)
-best_score = 0
-
-for score, label, box in zip(results["scores"], results["text_labels"], results["boxes"]): # zip(a, b, c): 목록 3개를 같은 순번끼리 하나로 묶어서 꺼내줌. for name, (lower, upper) in self.color_ranges.items(): 처럼 한 번에 여러 이름으로 받음
-    if label != target:
-        continue # 건너뛰기(이번 차례 끝, 다시 for문으로 감)
+found = {}
+for score, label, box in zip(results["scores"], results["text_labels"], results["boxes"]):
     score = score.item()
-    if score > best_score: # 점수 비교: score는 텐서라 score.item()으로 숫자로 바꿔서 비교하고 저장
-        best_score = score
-        best = box
-if best is None:
-    print("못찾음")
-else:
-    xmin, ymin, xmax, ymax = best.tolist()
+    if label not in found or score > found[label][0]:
+        found[label] = (score, box)
+for label, (score, box) in found.items():
+    xmin, ymin, xmax, ymax = box.tolist()
     cx = (xmin + xmax) / 2
-    print(target, best_score, cx)
+    print(label, score, cx)
+        

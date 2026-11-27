@@ -112,7 +112,7 @@
     <joint name="base_link_to_camera" type="fixed">
     <parent link="base_link"/>
     <child link="camera"/>
-    <origin xyz="0.175 0 0.075" rpy="0 0.3 0"/> <!-- camera는 base_link 가운데에서 앞(x)으로 0.175m, 위(z)로 0.075m 떨어져 있고, y축 둘레로 0.3 rad(약 17도) 앞으로 숙여져 있음-->
+    <origin xyz="0.175 0 0.075" rpy="0 0.1 0"/> <!-- camera는 base_link 가운데에서 앞(x)으로 0.175m, 위(z)로 0.075m 떨어져 있고, y축 둘레로 0.3 rad(약 17도) 앞으로 숙여져 있음-->
     </joint>
 
     <link name="lidar_mount">
