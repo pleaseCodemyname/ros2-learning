@@ -50,7 +50,7 @@ class ColorSeeker(Node):
         self.x = 0.0
         self.y = 0.0
         self.color_ranges = {"blue": (np.array([60, 0, 0]), np.array([255, 50, 50])), "green": (np.array([0, 60, 0]), np.array([50, 255, 50])), "red": (np.array([0, 0, 60]), np.array([50, 50, 255]),)}
-        self.target_texts = {"blue": "blue box", "green": "green box", "red": "red box"}
+        self.target_texts = {"blue": "blue box", "green": "green box", "red": "red box", "fire_extinguisher": "fire extinguisher", "traffic_cone": "traffic cone", "office_chair": "office chair"}
         self.text_to_name = {text: name for name, text in self.target_texts.items()}
         self.get_logger().debug(f"{self.text_to_name}")
         self.last_time = None # None인 이유: 첫 콜백에는 "직전"이 없어서 빼기를 할 수 없음
@@ -79,6 +79,7 @@ class ColorSeeker(Node):
             self.get_logger().debug(f"간격: {now - self.last_time:.2f}")
         self.last_time = now
         capture_yaw = self.yaw # sleep(=검출)동안 로봇이 돌아서 slef.yaw가 바뀌니까, 사진을 받은 순간의 yaw를 지역 변수에 먼저 적어둠. "찍었을 때 yaw"
+        capture_scan = self.scan
         map_pose = self.get_map_pose()
         frame = self.bridge.imgmsg_to_cv2(msg, 'bgr8') # msg를 -> Opencv로 바꾸는 함수: imgmsg_to_cv2
         if self.detector == "owlv2":
@@ -100,6 +101,7 @@ class ColorSeeker(Node):
                 xmin, ymin, xmax, ymax = box.tolist()
                 cx = (xmin + xmax) / 2
                 self.seen_yaw[name] = capture_yaw + (160 - cx) / 320 * 1.047
+                self.save_pos(name, xmin, xmax, map_pose, capture_scan)
         else:
             for name, (lower, upper) in self.color_ranges.items(): # items()는 딕셔너리의 (키, 값) 쌍을 하나씩 꺼내줌. 값이 튜플이라 (lower, upper)로 바로 나눠받을 수 있음
                 m = cv2.inRange(frame, lower, upper)
@@ -108,7 +110,7 @@ class ColorSeeker(Node):
                     m_cx = m_xs.mean() # 물체가 가로 몇 번째 칸에 있나
                     direction = capture_yaw + (160 - m_cx) / 320 * 1.047 # 물체가 얼마나 벗어났는지 계산하는 자리
                     self.seen_yaw[name] = direction
-                    self.save_pos(name, m_cx, map_pose)
+                    self.save_pos(name, m_xs.min(), m_xs.max(), map_pose, capture_scan)
         self.get_logger().debug(f"seen: {self.seen_yaw}", throttle_duration_sec=1.0)
         if self.target_color is None or self.arrived == True:
             return
@@ -119,7 +121,7 @@ class ColorSeeker(Node):
         color = self.target_color # color = self.get_parameter("color").value 이제 색은 goal로 오니까 이 줄을 수첩에서 읽도록 바꾸기
         self.get_logger().debug(f"{frame.shape}", throttle_duration_sec=1.0)
         if color not in self.targets:
-            self.get_logger().warn(f"{color} 파랑, 초록, 빨강에 맞지 않는 색이 들어왔습니다.", throttle_duration_sec=1.0)
+            self.get_logger().warn(f"{color} 목록에 없는 이름입니다.", throttle_duration_sec=1.0)
             cmd = Twist()
             self.publisher_.publish(cmd)
             return 
@@ -144,7 +146,10 @@ class ColorSeeker(Node):
                 biggest = np.argmax(stats[1:, cv2.CC_STAT_AREA]) + 1 # 가장 큰 덩어리 번호 찾기
                 area = int(stats[biggest, cv2.CC_STAT_AREA])
                 cx = centroids[biggest][0]
-                self.save_pos(color, cx, map_pose)
+                left = stats[biggest, cv2.CC_STAT_LEFT]
+                width = stats[biggest, cv2.CC_STAT_WIDTH]
+                right = left + width - 1
+                self.save_pos(color, left, right, map_pose, capture_scan)
                 self.target_yaw = capture_yaw + (160 - cx) / 320 * 1.047
                 self.get_logger().info(f"cx: {cx:.0f}, target_yaw: {self.target_yaw:.2f}", throttle_duration_sec=1.0) # .0f = 소수점 아래 0자리, .2f: 소수점 아래 2자리까지만 보여주는 형식
         self.pixel_count = area # 사진마다 칸 수를 수첩에 적음(지금까지 계산한 칸 수)
@@ -276,14 +281,23 @@ class ColorSeeker(Node):
     def scan_callback(self, msg):
         self.scan = msg
 
-    def save_pos(self, name, cx, map_pose):
-        angle = (160 -cx) /320 * 1.047
-        if self.scan is not None:
-            space_num = round((angle - self.scan.angle_min)/ self.scan.angle_increment)
-            distance = self.scan.ranges[space_num]
-            self.get_logger().debug(f"cx: {cx}, angle: {angle}, space_num: {space_num}, distance: {distance}", throttle_duration_sec=1.0)
+    def save_pos(self, name, x_left, x_right, map_pose, scan):
+        angle_left = (160 - x_left) / 320 * 1.047
+        angle_right = (160 - x_right) / 320 * 1.047
+        if scan is not None:
+            num_left = round((angle_left - scan.angle_min)/ scan.angle_increment)
+            num_right = round((angle_right - scan.angle_min)/ scan.angle_increment)
+            distance = math.inf
+            space_num = None
+            for i in range(num_right, num_left + 1):
+                r = scan.ranges[i]
+                if math.isfinite(r) and r < distance:
+                    distance = r
+                    space_num = i
+            self.get_logger().debug(f"범위: {num_right}~{num_left}, 고른칸: {space_num}, 거리: {distance}", throttle_duration_sec=1.0)
             if math.isfinite(distance) and map_pose is not None:
                 map_x, map_y, map_yaw = map_pose
+                angle = scan.angle_min + space_num * scan.angle_increment
                 box_x = map_x + distance * math.cos(map_yaw + angle)
                 box_y = map_y + distance * math.sin(map_yaw + angle)
                 self.seen_pos[name] = (box_x, box_y)
