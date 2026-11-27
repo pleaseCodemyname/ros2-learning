@@ -48,7 +48,7 @@ class ColorSeeker(Node):
         self.arrived = False
         self.current_goal = None
         self.scan = None
-        self.search_points = [(4.0, 0.0)]
+        self.search_points = [(4.0, 0.0), (5.0, 0.5)]
         self.yaw = 0.0
         self.x = 0.0
         self.y = 0.0
