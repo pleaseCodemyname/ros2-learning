@@ -44,6 +44,7 @@ class ColorSeeker(Node):
         self.tf_listener = TransformListener(self.tf_buffer, self) # TransformListener는 /tf를 구독해서 Buffer에 넣어 줌
         self.target_color = None
         self.pixel_count = 0
+        self.last_distance = None
         self.arrived = False
         self.current_goal = None
         self.scan = None
@@ -138,6 +139,7 @@ class ColorSeeker(Node):
                 cx = (xmin + xmax) / 2
                 area = int(xmax - xmin) * int(ymax - ymin)
                 distance, _ = self.measure(xmin, xmax, capture_scan)
+                self.last_distance = distance
                 self.target_yaw = capture_yaw + (160 - cx) / 320 * 1.047
                 self.get_logger().info(f"cx: {cx:.0f}, target_yaw: {self.target_yaw:.2f}", throttle_duration_sec=1.0) # .0f = 소수점 아래 0자리, .2f: 소수점 아래 2자리까지만 보여주는 형식
         else:
@@ -155,6 +157,7 @@ class ColorSeeker(Node):
                 width = stats[biggest, cv2.CC_STAT_WIDTH]
                 right = left + width - 1
                 distance, _ = self.measure(left, right, capture_scan) # _ 는 칸 번호는 안쓴다는 뜻
+                self.last_distance = distance
                 self.save_pos(color, left, right, map_pose, capture_scan)
                 self.target_yaw = capture_yaw + (160 - cx) / 320 * 1.047
                 self.get_logger().info(f"cx: {cx:.0f}, target_yaw: {self.target_yaw:.2f}", throttle_duration_sec=1.0) # .0f = 소수점 아래 0자리, .2f: 소수점 아래 2자리까지만 보여주는 형식
@@ -162,6 +165,16 @@ class ColorSeeker(Node):
         self.get_logger().info(f"{area}, {distance:.2f}", throttle_duration_sec=1.0) # 8950: 로봇 카메라 사진 한 장 안에서 빨간 범위를 통과한 픽셀(칸)수. 가로320칸, 세로 240칸 모두 76800칸(URDF 센서에 적은 <width><height>)
         cmd = Twist()
         if area == 0: # 빨간 칸 0개: 제자리에서 왼쪽으로 천천히 회전
+            if self.last_distance is not None and self.last_distance < 1.0: 
+                front, _ = self.measure(140, 180, capture_scan) # 정면 +-20칸
+                self.last_distance = front
+                self.get_logger().info(f"놓침, 정면 라이다 {front:.2f}", throttle_duration_sec=1.0)
+                if front < (stop_distance + self.stop_offsets.get(color, 0.0)):
+                    self.target_yaw = None
+                    self.arrived = True # 멈추는 순간 도착을 표시
+                    self.publisher_.publish(cmd) # 정면 라이다가 멈출 거리 안: 멈춤
+                    return
+                return
             if color in self.seen_yaw: # 기억이 있으면
                 diff = self.seen_yaw[color] - self.yaw # 물체 방향 - 지금 방향 = 얼마나 더 돌아야 하나?
                 diff = math.atan2(math.sin(diff), math.cos(diff)) # 빼기 결과는 -6.28 ~ 6.28이 될 수 있음. 이 줄이 그걸 -3.14 ~ 3.14로 바꿔줌. 같은 방향을 가리키는 각도 중 가장 짧은 쪽으로 정리하는 것.
@@ -197,6 +210,7 @@ class ColorSeeker(Node):
         if color in self.seen_pos:
             self.nav_to_box(color, goal_handle)
         self.pixel_count = 0
+        self.last_distance = None
         self.target_color = goal_handle.request.color
         self.arrived = False
         search_time = self.get_parameter("search_time").value
