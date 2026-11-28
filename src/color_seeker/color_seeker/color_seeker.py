@@ -21,6 +21,7 @@ from transformers import Owlv2Processor, Owlv2ForObjectDetection
 from rcl_interfaces.msg import ParameterDescriptor
 from tf2_ros import Buffer, TransformListener, TransformException
 from nav2_msgs.action import NavigateToPose
+from visualization_msgs.msg import Marker, MarkerArray
 
 class ColorSeeker(Node):
     def __init__(self):
@@ -29,6 +30,8 @@ class ColorSeeker(Node):
         self.odom_subscription = self.create_subscription(Odometry, "/odom", self.odom_callback, 10, callback_group=MutuallyExclusiveCallbackGroup())
         self.scan_subscription = self.create_subscription(LaserScan, "/scan", self.scan_callback, 10, callback_group=MutuallyExclusiveCallbackGroup())
         self.publisher_ = self.create_publisher(Twist, '/cmd_vel', 10)
+        self.marker_publisher_ = self.create_publisher(MarkerArray, "/seen_objects", 10)
+        self.marker_timer = self.create_timer(1.0, self.marker_callback)
         self.nav_client = ActionClient(self, NavigateToPose, '/navigate_to_pose', callback_group=ReentrantCallbackGroup())
         self.bridge = CvBridge()
         self.action_server = ActionServer(self, GoToColor, "go_to_color", self.execute_callback, callback_group=ReentrantCallbackGroup(), cancel_callback=self.cancel_callback)
@@ -405,6 +408,45 @@ class ColorSeeker(Node):
                 space_num = i
         self.get_logger().debug(f"범위: {num_right}~{num_left}, 고른칸: {space_num}, 거리: {distance}", throttle_duration_sec=1.0)
         return distance, space_num
+
+    def marker_callback(self):
+        array = MarkerArray()
+        for i, (name, (x, y)) in enumerate(self.seen_pos.items()):
+            sphere = Marker()
+            sphere.header.frame_id = "map"
+            sphere.ns = "objects"
+            sphere.id = i
+            sphere.type = Marker.SPHERE 
+            sphere.pose.position.x = x
+            sphere.pose.position.y = y
+            sphere.pose.position.z = 0.1
+            sphere.scale.x = 0.15
+            sphere.scale.y = 0.15
+            sphere.scale.z = 0.15
+            sphere.color.r = 1.0
+            sphere.color.g = 1.0
+            sphere.color.b = 0.0
+            sphere.color.a = 1.0
+            array.markers.append(sphere)
+            label = Marker()
+            label.header.frame_id = "map"
+            label.ns = "labels"
+            label.id = i
+            label.type = Marker.TEXT_VIEW_FACING
+            label.pose.position.x = x
+            label.pose.position.y = y
+            label.pose.position.z = 0.35
+            label.scale.x = 0.15
+            label.scale.y = 0.15
+            label.scale.z = 0.15
+            label.color.r = 1.0
+            label.color.g = 1.0
+            label.color.b = 1.0
+            label.color.a = 1.0
+            label.text = name
+            array.markers.append(label)
+        self.marker_publisher_.publish(array)
+
 
 def main(args=None):
     rclpy.init(args=args)
