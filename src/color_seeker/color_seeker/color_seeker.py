@@ -119,8 +119,11 @@ class ColorSeeker(Node):
             for name, (score, box) in found.items():
                 xmin, ymin, xmax, ymax = box.tolist()
                 cx = (xmin + xmax) / 2
+                ground = self.ground_distance(ymax)
+                lidar, _ = self.measure(xmin, xmax, capture_scan)
+                self.get_logger().debug(f"본 것: {name} {score:.2f} 카메라 {ground:.2f} 라이다 {lidar:.2f}")
                 self.seen_yaw[name] = capture_yaw + (160 - cx) / 320 * 1.047
-                self.save_pos(name, xmin, xmax, map_pose, capture_scan)
+                self.save_pos(name, xmin, xmax, ymax, map_pose, capture_scan)
         else:
             for name, (lower, upper) in self.color_ranges.items(): # items()는 딕셔너리의 (키, 값) 쌍을 하나씩 꺼내줌. 값이 튜플이라 (lower, upper)로 바로 나눠받을 수 있음
                 m = cv2.inRange(frame, lower, upper)
@@ -129,7 +132,7 @@ class ColorSeeker(Node):
                     m_cx = m_xs.mean() # 물체가 가로 몇 번째 칸에 있나
                     direction = capture_yaw + (160 - m_cx) / 320 * 1.047 # 물체가 얼마나 벗어났는지 계산하는 자리
                     self.seen_yaw[name] = direction
-                    self.save_pos(name, m_xs.min(), m_xs.max(), map_pose, capture_scan)
+                    self.save_pos(name, m_xs.min(), m_xs.max(), m_ys.max(), map_pose, capture_scan)
         self.get_logger().debug(f"seen: {self.seen_yaw}", throttle_duration_sec=1.0)
         if self.target_color is None or self.arrived == True:
             return
@@ -173,10 +176,12 @@ class ColorSeeker(Node):
                 left = stats[biggest, cv2.CC_STAT_LEFT]
                 width = stats[biggest, cv2.CC_STAT_WIDTH]
                 right = left + width - 1
+                top = stats[biggest, cv2.CC_STAT_TOP]
+                height = stats[biggest, cv2.CC_STAT_HEIGHT]
                 distance, _ = self.measure(left, right, capture_scan) # _ 는 칸 번호는 안쓴다는 뜻
                 self.last_distance = distance
                 self.miss_count = 0
-                self.save_pos(color, left, right, map_pose, capture_scan)
+                self.save_pos(color, left, right, top + height - 1, map_pose, capture_scan)
                 self.target_yaw = capture_yaw + (160 - cx) / 320 * 1.047
                 self.get_logger().info(f"cx: {cx:.0f}, target_yaw: {self.target_yaw:.2f}", throttle_duration_sec=1.0) # .0f = 소수점 아래 0자리, .2f: 소수점 아래 2자리까지만 보여주는 형식
         self.pixel_count = area # 사진마다 칸 수를 수첩에 적음(지금까지 계산한 칸 수)
@@ -324,9 +329,10 @@ class ColorSeeker(Node):
     def scan_callback(self, msg):
         self.scan = msg
 
-    def save_pos(self, name, x_left, x_right, map_pose, scan):
+    def save_pos(self, name, x_left, x_right, ymax, map_pose, scan):
         distance, space_num = self.measure(x_left, x_right, scan)
-        if math.isfinite(distance) and map_pose is not None:
+        ground = self.ground_distance(ymax)
+        if math.isfinite(distance) and map_pose is not None and math.isfinite(ground) and 0.8 < distance / ground < 1.5 and distance < 3.0:
             map_x, map_y, map_yaw = map_pose
             angle = scan.angle_min + space_num * scan.angle_increment
             box_x = map_x + distance * math.cos(map_yaw + angle)
@@ -424,6 +430,13 @@ class ColorSeeker(Node):
                 space_num = i
         self.get_logger().debug(f"범위: {num_right}~{num_left}, 고른칸: {space_num}, 거리: {distance}", throttle_duration_sec=1.0)
         return distance, space_num
+
+    def ground_distance(self, ymax):
+        f = 160 / math.tan(1.047 / 2) # 약 277.1. 초점 거리를 칸 단위로 쓴 값
+        angle = 0.1 + math.atan((ymax - 120) / f) # 상자 아랫변으로 가는 선이 수평에서 아래로 몇 rad인가
+        if angle <= 0:
+            return math.inf
+        return 0.175 / math.tan(angle) + 0.175 # 바닥에 닿는 거리 + 카메라가 몸통보다 앞에 있는 0.175
 
     def marker_callback(self):
         array = MarkerArray()
