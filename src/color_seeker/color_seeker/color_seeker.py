@@ -18,6 +18,7 @@ from sensor_msgs.msg import Image, LaserScan
 from cv_bridge import CvBridge
 from rclpy.action import ActionServer, CancelResponse, ActionClient
 from color_seeker_interfaces.action import GoToColor
+from color_seeker_interfaces.srv import WhereIs
 from nav_msgs.msg import Odometry
 from transformers import Owlv2Processor, Owlv2ForObjectDetection
 from rcl_interfaces.msg import ParameterDescriptor
@@ -37,6 +38,7 @@ class ColorSeeker(Node):
         self.nav_client = ActionClient(self, NavigateToPose, '/navigate_to_pose', callback_group=ReentrantCallbackGroup())
         self.bridge = CvBridge()
         self.action_server = ActionServer(self, GoToColor, "go_to_color", self.execute_callback, callback_group=ReentrantCallbackGroup(), cancel_callback=self.cancel_callback)
+        self.where_service = self.create_service(WhereIs, "where_is", self.where_is_callback, callback_group=MutuallyExclusiveCallbackGroup())
         self.declare_parameter("stop_count", 70000)
         self.declare_parameter("turn_speed", 0.3)
         self.declare_parameter("forward_speed", 0.2)
@@ -492,6 +494,19 @@ class ColorSeeker(Node):
             memory[name] = {"x": x, "y": y, "time": self.seen_time[name]}
         with open(self.memory_file, "w") as f: # "w"는 쓰기(덮어쓰기)
             json.dump(memory, f) # dump(딕셔너리 -> 글자), loads(글자 -> 딕셔너리)
+
+    def where_is_callback(self, request, response):
+        if request.name in self.seen_pos:
+            x, y = self.seen_pos[request.name] # 기억에서 꺼내기 (튜플 나눠 받기)
+            response.x = x
+            response.y = y
+            now = time.time()
+            response.seconds_ago = now - self.seen_time[request.name]
+            response.found = True
+        else:
+            response.found = False
+        self.get_logger().info(f"어디 있어: {request.name} -> {response.found}")
+        return response
 
 
 def main(args=None):
