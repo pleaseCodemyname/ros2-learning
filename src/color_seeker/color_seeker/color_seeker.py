@@ -8,6 +8,8 @@ import cv2
 import time
 import math
 import torch
+import os
+import json
 from rclpy.node import Node
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.callback_groups import ReentrantCallbackGroup, MutuallyExclusiveCallbackGroup
@@ -60,7 +62,17 @@ class ColorSeeker(Node):
         self.text_to_name = {text: name for name, text in self.target_texts.items()}
         self.get_logger().debug(f"{self.text_to_name}")
         self.last_time = None # None인 이유: 첫 콜백에는 "직전"이 없어서 빼기를 할 수 없음
+        self.seen_time = {}
+        self.memory_file = os.path.expanduser("~/.ros/color_seeker_memory.json")
+        self.save_timer = self.create_timer(2.0, self.save_memory)
         self.seen_pos = {}
+        if os.path.exists(self.memory_file):
+            with open(self.memory_file) as f:
+                memory = json.load(f)
+            for name, item in memory.items():
+                self.seen_pos[name] = (item["x"], item["y"])
+                self.seen_time[name] = item["time"]
+            self.get_logger().info(f"기억 불러옴: {self.seen_pos}")
         self.seen_yaw = {}
         self.target_yaw = None # 0개 갈래와 멈춤 갈래: 각각 publish 전에 self.target_yaw = None 추가 b/c odometry가 예전 방향으로 계속 조종하지 않게 | cx 갈래: 1단계의 지역 변수 target_yaw를 self.target_yaw에 저장. 그 아래 cx로 왼쪽/오른쪽/직진을 정하고 publish하던 부분은 지움. 이제 그 일은 odometry 콜백이 함
         self.detector = self.get_parameter("detector").value
@@ -319,6 +331,7 @@ class ColorSeeker(Node):
             angle = scan.angle_min + space_num * scan.angle_increment
             box_x = map_x + distance * math.cos(map_yaw + angle)
             box_y = map_y + distance * math.sin(map_yaw + angle)
+            self.seen_time[name] = time.time()
             self.seen_pos[name] = (box_x, box_y)
             self.get_logger().debug(f"{name} 위치: ({box_x:.2f}, {box_y:.2f})", throttle_duration_sec=1.0)
 
@@ -385,9 +398,12 @@ class ColorSeeker(Node):
         rx, ry, _ = map_pose
         bx, by = self.seen_pos[color]
         yaw = math.atan2(by - ry, bx- rx)
-        gx = bx - 0.6 * math.cos(yaw)
-        gy = by -0.6 * math.sin(yaw) 
-        self.get_logger().info(f"Nav2로 {color} 앞 ({gx:.2f}, {gy:.2f}), yaw {yaw:.2f}")
+        stop_distance = self.get_parameter("stop_distance").value
+        offset = self.stop_offsets.get(color, 0.0)
+        approach = stop_distance + offset + 0.6
+        gx = bx - approach * math.cos(yaw)
+        gy = by - approach * math.sin(yaw) 
+        self.get_logger().info(f"Nav2로 {color} 앞 ({gx:.2f}, {gy:.2f}), yaw {yaw:.2f}, 거리 {approach:.2f}")
         status = self.nav_to(gx, gy, yaw, goal_handle)
         self.get_logger().info(f"Nav2 결과: {status}")
         return status
@@ -411,7 +427,7 @@ class ColorSeeker(Node):
 
     def marker_callback(self):
         array = MarkerArray()
-        for i, (name, (x, y)) in enumerate(self.seen_pos.items()):
+        for i, (name, (x, y)) in enumerate(list(self.seen_pos.items())):
             sphere = Marker()
             sphere.header.frame_id = "map"
             sphere.ns = "objects"
@@ -446,6 +462,13 @@ class ColorSeeker(Node):
             label.text = name
             array.markers.append(label)
         self.marker_publisher_.publish(array)
+
+    def save_memory(self):
+        memory = {}
+        for name, (x, y) in list(self.seen_pos.items()):
+            memory[name] = {"x": x, "y": y, "time": self.seen_time[name]}
+        with open(self.memory_file, "w") as f: # "w"는 쓰기(덮어쓰기)
+            json.dump(memory, f) # dump(딕셔너리 -> 글자), loads(글자 -> 딕셔너리)
 
 
 def main(args=None):
