@@ -53,7 +53,7 @@ class ColorSeeker(Node):
         self.arrived = False
         self.current_goal = None
         self.scan = None
-        self.search_points = [(4.0, 0.0), (5.0, 0.5)]
+        self.search_points = [(4.0, 0.0), (5.0, 0.5), (0.0, 0.0)]
         self.yaw = 0.0
         self.x = 0.0
         self.y = 0.0
@@ -122,7 +122,8 @@ class ColorSeeker(Node):
                 ground = self.ground_distance(ymax)
                 lidar, _ = self.measure(xmin, xmax, capture_scan)
                 self.get_logger().debug(f"본 것: {name} {score:.2f} 카메라 {ground:.2f} 라이다 {lidar:.2f}")
-                self.seen_yaw[name] = capture_yaw + (160 - cx) / 320 * 1.047
+                if ground <= 2.5:
+                    self.seen_yaw[name] = capture_yaw + (160 - cx) / 320 * 1.047
                 self.save_pos(name, xmin, xmax, ymax, map_pose, capture_scan)
         else:
             for name, (lower, upper) in self.color_ranges.items(): # items()는 딕셔너리의 (키, 값) 쌍을 하나씩 꺼내줌. 값이 튜플이라 (lower, upper)로 바로 나눠받을 수 있음
