@@ -158,6 +158,7 @@ class ColorSeeker(Node):
                 cx = (xmin + xmax) / 2
                 area = int(xmax - xmin) * int(ymax - ymin)
                 distance, _ = self.measure(xmin, xmax, capture_scan)
+                target_ground = self.ground_distance(ymax)
                 self.last_distance = distance
                 self.miss_count = 0
                 self.target_yaw = capture_yaw + (160 - cx) / 320 * 1.047
@@ -179,11 +180,15 @@ class ColorSeeker(Node):
                 top = stats[biggest, cv2.CC_STAT_TOP]
                 height = stats[biggest, cv2.CC_STAT_HEIGHT]
                 distance, _ = self.measure(left, right, capture_scan) # _ 는 칸 번호는 안쓴다는 뜻
+                target_ground = self.ground_distance(top + height - 1)
                 self.last_distance = distance
                 self.miss_count = 0
                 self.save_pos(color, left, right, top + height - 1, map_pose, capture_scan)
                 self.target_yaw = capture_yaw + (160 - cx) / 320 * 1.047
                 self.get_logger().info(f"cx: {cx:.0f}, target_yaw: {self.target_yaw:.2f}", throttle_duration_sec=1.0) # .0f = 소수점 아래 0자리, .2f: 소수점 아래 2자리까지만 보여주는 형식
+        if area > 0 and target_ground > 2.5: # 멀리 본 건 카메라로 안 감(장애물을 안 봄) -> 못본 것으로
+            area = 0
+            self.target_yaw = None
         self.pixel_count = area # 사진마다 칸 수를 수첩에 적음(지금까지 계산한 칸 수)
         self.get_logger().info(f"{area}, {distance:.2f}", throttle_duration_sec=1.0) # 8950: 로봇 카메라 사진 한 장 안에서 빨간 범위를 통과한 픽셀(칸)수. 가로320칸, 세로 240칸 모두 76800칸(URDF 센서에 적은 <width><height>)
         cmd = Twist()
@@ -259,6 +264,10 @@ class ColorSeeker(Node):
                 result = GoToColor.Result()
                 result.success = False
                 return result
+            if color in self.seen_pos and self.target_yaw is None and time.perf_counter() - search_start > search_time: # 기억은 있는데 지금 쫓는 방향이 없고(못 보고 있음), 한 바퀴 돌 시간이 지남
+                self.get_logger().warn(f"{color}: 기억한 자리에 없음, 기억 지우기")
+                del self.seen_pos[color]
+                del self.seen_time[color]
             if color not in self.seen_pos and time.perf_counter() - search_start > search_time:
                 if points:
                     x, y = points.pop(0)
