@@ -12,12 +12,14 @@ from rclpy.action import ActionClient
 from rclpy.signals import SignalHandlerOptions
 from color_seeker_interfaces.action import GoToColor
 from faster_whisper import WhisperModel
+from color_seeker_interfaces.srv import WhereIs
 
 class Commander(Node):
     def __init__(self):
         super().__init__('commander')
         self.cli = ActionClient(self, GoToColor, "go_to_color")
         self.cli.wait_for_server()
+        self.where_cli = self.create_client(WhereIs,"where_is")
         self.goal_handle = None
         self.result_future = None
         self.queue = []
@@ -50,10 +52,27 @@ class Commander(Node):
         send_goal_future = self.cli.send_goal_async(goal, feedback_callback=self.feedback_callback) # send_goal_async가 goal 객체를 서버로 보냄, 결과는 future, feedback_callbakc에는 클래스에 만든 메서드를 괄호 없이 넘김
         send_goal_future.add_done_callback(self.goal_response_callback)
 
+    def ask_where(self, name):
+        if not self.where_cli.wait_for_service(timeout_sec=1.0):
+            self.get_logger().warn("where_is 서비스 없음 (launch가 켜져 있나?)")
+            return None
+        req = WhereIs.Request()
+        req.name = name
+        future = self.where_cli.call_async(req)
+        start_time = time.perf_counter()
+        while not future.done() and time.perf_counter() - start_time < 2.0:
+            time.sleep(0.05)
+        if future.done():
+            return future.result()
+        else:
+            self.get_logger().warn(f"where_is 응답 없음 (2초)")
+            return None
+
+
 def choose_color(command):
     # 괄호 안에 문자열을 나란히 쓰면 하나로 이어 붙음(줄 사이에 쉼표 없음). 줄바꿈은 각 줄 끝의 \n
     prompt = (
-"You control a robot. Read the Korean command and decide where the robot should go.\n"
+        "You control a robot. Read the Korean command and decide where the robot should go.\n"
         "Places the robot can go:\n"
         "- red: the red box (빨간색, 딸기색 ...)\n"
         "- blue: the blue box (파란색, 하늘색, 바다색 ...)\n"
@@ -67,7 +86,9 @@ def choose_color(command):
         "- If the command says NOT to go somewhere (말고, 아니라, 가지 마), leave it out of the list completely.\n"
         "- If the command means stop or wait (멈춰, 그만, 서, 기다려, 대기), answer stop.\n"
         "- Any other color (yellow, purple, ...) or other object that is not in the list (책상, 문, 사람, ...) -> unknown. Do not guess.\n"
-        "- If the command is not about going somewhere, answer unknown.\n"
+        "- intent is where only if the command asks WHERE something is (어디, 어딨어, 위치, 봤어). The asked things are the places (visit: true).\n"
+        "- 찾아 (find) means go there: intent is go. Everything that is not a question about location is intent: go, including unknown and stop.\n"
+        "- If the command is neither about going somewhere nor asking where something is, answer unknown.\n"
         "Usually the answer has one item. Use more items only when the command asks to visit several places in order.\n"
         "For each place the command mentions, write the Korean words for it (words), which target it is (target), and whether the robot should go there (visit: false if the command says not to go). "
         "A color word together with an object (빨간 고깔) is ONE place: the object.\n"
@@ -79,6 +100,8 @@ def choose_color(command):
         "빨간거 갔다가 초록으로 -> [{words: 빨간거, target: red, visit: true}, {words: 초록, target: green, visit: true}]\n"
         "주황 고깔 갔다가 파란 상자 -> [{words: 주황 고깔, target: traffic_cone, visit: true}, {words: 파란 상자, target: blue, visit: true}]\n"
         "책상으로 가 -> [{words: 책상, target: unknown, visit: true}]\n"
+        "빨간 상자 어딨어? -> intent: where, [{words: 빨간 상자, target: red, visit: true}]\n"
+        "All other examples above have intent: go.\n"
         f"Sentence: {command}"
     )
     body = {
@@ -89,6 +112,7 @@ def choose_color(command):
             "format": {
                 "type": "object",
                 "properties": {
+                    "intent": {"type": "string", "enum": ["go", "where"]},
                     "places": {
                         "type": "array",
                         "items": {
@@ -102,7 +126,7 @@ def choose_color(command):
                         },
                     },
                 },
-                "required": ["places"],
+                "required": ["intent", "places"],
             },
             "keep_alive": "30m",
             }
@@ -111,20 +135,24 @@ def choose_color(command):
         data = http_response.json() # http_response.json()으로 그 body(json)를 딕셔너리로 바꿈
         answer_text = data["response"] # data에서 response칸을 꺼냄, 그런데 아직 문자열임 '{ "color": "blue" }, 
         # print(f'토큰: {data["eval_count"]}, 시간: {data["eval_duration"]/1e9}, 답: {answer_text!r}')
-        places = json.loads(answer_text)["places"]
+        answer = json.loads(answer_text)
+        places = answer["places"]
+        intent = answer["intent"]        
         colors = []
         for place in places:
             if place["visit"]:
                 colors.append(place["target"])
         if len(colors) == 0:
             colors = ["unknown"]
+        if intent == "where" and "unknown" not in colors :
+            colors.insert(0, "where")
         return colors
     except requests.exceptions.RequestException: # RequestException은 requests 에러들의 부모클래스. 그래서 ConnectionError(꺼짐)뿐 아니라 Timeout(30초 초과)도 같이 잡힘
         return None # None = 답이 없다고 돌려주는 값. unknown은 "LLM이 보고 모르겠다고 함"이고, None은 "LLM에 물어보지도 못함"임
 
 # 정지는 안전 기능이라 LLM보다 먼저, 단어가 들어 있기만 하면 stop(Ollama가 꺼져 있어도 동작)
 # "잠깐 멈춰봐", "잠깐 서봐"를 LLM이 blue로 읽은 적이 있음. 다른 뜻의 문장도 stop으로 잡힐 수 있지만, 멈추는 쪽으로 틀리는 게 안전함
-STOP_WORDS = ["멈춰", "그만", "정지", "스톱", "서봐", "서 봐"]
+STOP_WORDS = ["멈춰", "그만", "정지", "스톱", "서봐", "서 봐", "기다려"]
 
 def listen(model):
     proc = subprocess.Popen(["parecord", "--channels=1", "--rate=16000", "/tmp/cmd.wav"]) # 녹음 시작: parecord를 프로그램으로 켜기 (/tmp/cmd.wav로 저장)
@@ -189,6 +217,16 @@ def main(args=None):
             if "unknown" in colors: # 알아듣지 못한 말 때문에 하던 goal을 취소하지 않도록, goal을 보내지 않고 넘어감
                 commander.get_logger().warn("알 수 없는 명령, 하던 일 계속")
                 continue
+            if colors[0] == "where":
+                for name in colors[1:]:
+                    response = commander.ask_where(name)
+                    if response is None:
+                        commander.get_logger().error("서비스 응답 없음")
+                    elif response.found:
+                        commander.get_logger().info(f"{name}: 지도 ({response.x:.2f}, {response.y:.2f}), {response.seconds_ago / 60:.0f}분 전에 봄")
+                    else:
+                        commander.get_logger().info(f"{name}: 본 적 없음")
+                continue
             commander.queue = colors[1:]
             commander.send_color(colors[0])
     except(KeyboardInterrupt,ExternalShutdownException):
@@ -196,8 +234,8 @@ def main(args=None):
     finally:
         if commander.goal_handle is not None:
             cancel_future = commander.goal_handle.cancel_goal_async()
-            start_time = time.time()
-            while not cancel_future.done() and time.time() - start_time < 1.0: # time.time() = 지금 잰 시간, start_time = while 전에 잰 시간
+            start_time = time.perf_counter()
+            while not cancel_future.done() and time.perf_counter() - start_time < 1.0: # time.time() = 지금 잰 시간, start_time = while 전에 잰 시간
                 time.sleep(0.05)
             if cancel_future.done():
                 commander.get_logger().info("종료: goal 취소 응답 받음")

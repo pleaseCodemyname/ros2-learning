@@ -57,6 +57,12 @@ CASES = [
     # 없는 물체
     ("냉장고로 가", ["unknown"]),
     ("테이블 찾아", ["unknown"]),
+    # 어디 있어 (질문)
+    ("소화기 어디 있어?", ["where", "fire_extinguisher"]),
+    ("파란 상자 봤어?", ["where", "blue"]),
+    ("의자 위치 알려 줘", ["where", "office_chair"]),
+    ("고깔은 어디야", ["where", "traffic_cone"]),
+    ("노란 상자 어디 있어?", ["unknown"]),
 ]
 
 
