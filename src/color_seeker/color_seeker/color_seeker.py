@@ -53,6 +53,7 @@ class ColorSeeker(Node):
         self.pixel_count = 0
         self.last_distance = None
         self.arrived = False
+        self.blocked = False
         self.current_goal = None
         self.scan = None
         self.search_points = [(4.0, 0.0), (5.0, 0.5), (0.0, 0.0)]
@@ -123,7 +124,7 @@ class ColorSeeker(Node):
                 cx = (xmin + xmax) / 2
                 ground = self.ground_distance(ymax)
                 lidar, _ = self.measure(xmin, xmax, capture_scan)
-                self.get_logger().debug(f"본 것: {name} {score:.2f} 카메라 {ground:.2f} 라이다 {lidar:.2f}")
+                self.get_logger().debug(f"본 것: {name} {score:.2f} 카메라 {ground:.2f} 라이다 {lidar:.2f} x {xmin:.0f}~{xmax:.0f}")
                 if ground <= 2.5:
                     self.seen_yaw[name] = capture_yaw + (160 - cx) / 320 * 1.047
                 self.save_pos(name, xmin, xmax, ymax, map_pose, capture_scan)
@@ -197,10 +198,7 @@ class ColorSeeker(Node):
         cmd = Twist()
         stop_at = stop_distance + self.stop_offsets.get(color, 0.0)
         if area == 0: # 빨간 칸 0개: 제자리에서 왼쪽으로 천천히 회전
-            if self.target_yaw is not None and self.miss_count < 3:
-                self.miss_count += 1 
-                return # target_yaw를 남겨 둠 -> odometry 콜백이 그 방향으로 계속 감
-            if self.last_distance is not None and self.last_distance < stop_at + 0.5:
+            if self.last_distance is not None and self.last_distance < stop_at + 0.5:       
                 front, _ = self.measure(140, 180, capture_scan) # 정면 +-20칸
                 self.last_distance = front
                 self.get_logger().info(f"놓침, 정면 라이다 {front:.2f}", throttle_duration_sec=1.0)
@@ -210,6 +208,9 @@ class ColorSeeker(Node):
                     self.publisher_.publish(cmd) # 정면 라이다가 멈출 거리 안: 멈춤
                     return
                 return
+            if self.target_yaw is not None and self.miss_count < 3:
+                self.miss_count += 1 
+                return # target_yaw를 남겨 둠 -> odometry 콜백이 그 방향으로 계속 감 
             if color in self.seen_yaw: # 기억이 있으면
                 diff = self.seen_yaw[color] - self.yaw # 물체 방향 - 지금 방향 = 얼마나 더 돌아야 하나?
                 diff = math.atan2(math.sin(diff), math.cos(diff)) # 빼기 결과는 -6.28 ~ 6.28이 될 수 있음. 이 줄이 그걸 -3.14 ~ 3.14로 바꿔줌. 같은 방향을 가리키는 각도 중 가장 짧은 쪽으로 정리하는 것.
@@ -246,12 +247,14 @@ class ColorSeeker(Node):
         if color in self.seen_pos:
             self.nav_to_box(color, goal_handle)
         self.pixel_count = 0
+        self.blocked = False
         self.last_distance = None
         self.target_color = goal_handle.request.color
         self.arrived = False
         search_time = self.get_parameter("search_time").value
         search_start = time.perf_counter()
         points = list(self.search_points)
+        turns = [1.57, -1.57, 3.14] # 오른쪽, 왼쪽, 반대쪽에서
         while not self.arrived:
             if self.current_goal is not goal_handle: # 다른 goal이 들어와서 이 goal은 더 이상 지금 goal이 아니라는 뜻, 해당 경우 target_color와 Twist를 건드리지 않고 goal_handle.abort() -> result success False -> return만 함. 공유하는 값은 이제 새 goal 것이니깐, 이렇게하면 client가 취소를 안 보내도 이전 goal이 스스로 끝남
                 goal_handle.abort()
@@ -264,6 +267,26 @@ class ColorSeeker(Node):
                 self.target_color = None
                 self.target_yaw = None
                 goal_handle.canceled()
+                result = GoToColor.Result()
+                result.success = False
+                return result
+            if self.blocked:
+                self.get_logger().warn(f"{color}: 앞이 막힘")
+                self.target_color = None
+                self.target_yaw = None
+                cmd = Twist()
+                self.publisher_.publish(cmd)
+                if turns:
+                    turn = turns.pop(0)
+                    status = self.nav_to_box(color, goal_handle, turn)
+                    if status == 4:
+                        self.blocked = False
+                        self.last_distance = None
+                        self.miss_count = 0
+                        self.target_color = color
+                        search_start = time.perf_counter()
+                    continue
+                goal_handle.abort()
                 result = GoToColor.Result()
                 result.success = False
                 return result
@@ -334,12 +357,28 @@ class ColorSeeker(Node):
         elif diff < -0.065:
             cmd.angular.z = -self.get_parameter("turn_speed").value
         else:
-            cmd.linear.x = self.get_parameter("forward_speed").value
+            if self.path_blocked() is True:
+                self.blocked = True
+            else:
+                cmd.linear.x = self.get_parameter("forward_speed").value
         self.publisher_.publish(cmd)            
         self.get_logger().debug(f"yaw: {self.yaw}", throttle_duration_sec=1.0)
 
     def scan_callback(self, msg):
         self.scan = msg
+
+    def path_blocked(self):
+        if self.scan is None:
+            return False
+        for i, r in enumerate(self.scan.ranges):
+            if not math.isfinite(r):
+                continue
+            angle = self.scan.angle_min + i * self.scan.angle_increment
+            x = r * math.cos(angle) # 앞쪽
+            y = r * math.sin(angle) # 왼쪽
+            if 0 < x < 0.32 and abs(y) < 0.22:
+                return True
+        return False
 
     def save_pos(self, name, x_left, x_right, ymax, map_pose, scan):
         distance, space_num = self.measure(x_left, x_right, scan)
@@ -409,13 +448,13 @@ class ColorSeeker(Node):
     def nav_feedback_callback(self, feedback_msg):
         self.nav_distance = feedback_msg.feedback.distance_remaining
 
-    def nav_to_box(self, color, goal_handle):
+    def nav_to_box(self, color, goal_handle, turn=0.0):
         map_pose = self.get_map_pose()
-        if map_pose is None:
+        if map_pose is None or color not in self.seen_pos:
             return None
         rx, ry, _ = map_pose
         bx, by = self.seen_pos[color]
-        yaw = math.atan2(by - ry, bx- rx)
+        yaw = math.atan2(by - ry, bx- rx) + turn
         stop_distance = self.get_parameter("stop_distance").value
         offset = self.stop_offsets.get(color, 0.0)
         approach = stop_distance + offset + 0.6
