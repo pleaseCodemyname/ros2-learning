@@ -259,7 +259,7 @@ class ColorSeeker(Node):
     def execute_callback(self, goal_handle):
         self.miss_count = 0
         if goal_handle.request.color not in self.targets:
-            self.get_logger().warn(f"{goal_handle.request.color}: red, blue, green 중 하나여야 합니다.")
+            self.get_logger().warn(f"{goal_handle.request.color}: {list(self.targets)} 중 하나여야 합니다.")
             goal_handle.abort()
             result = GoToColor.Result()
             result.success = False
