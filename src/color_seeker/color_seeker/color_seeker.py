@@ -26,6 +26,20 @@ from tf2_ros import Buffer, TransformListener, TransformException
 from nav2_msgs.action import NavigateToPose
 from visualization_msgs.msg import Marker, MarkerArray
 
+def iou(a, b):
+    ax1, ay1, ax2, ay2 = a
+    bx1, by1, bx2, by2 = b
+    w = max(0, min(ax2, bx2) - max(ax1, bx1)) # 겹친 가로
+    h = max(0, min(ay2, by2) - max(ay1, by1)) # 겹친 세로
+    inter = w * h # 겹친 넓이
+    area_a = (ax2 - ax1) * (ay2 - ay1) # a 넓이 | A의 가로 (ax2 - ax1) * A의 세로 (ay2 - ay1)
+    area_b = (bx2 - bx1) * (by2 - by1) # b 넓이 | B의 가로 (bx2 - bx1) * B의 세로 (by2 - by1)
+    total = area_a + area_b - inter # 전체 = a넓이 + b넓이 - 겹친 넓이
+    if total == 0:
+        return 0.0
+    else:
+        return inter / total
+
 class ColorSeeker(Node):
     def __init__(self):
         super().__init__('color_seeker')
@@ -118,6 +132,15 @@ class ColorSeeker(Node):
                 score = score.item() # 텐서 -> 숫자
                 if name not in found or score > found[name][0]:
                     found[name] = (score, box)
+            kept = {}
+            for name, (score, box) in found.items():
+                duplicate = False
+                for other, (other_score, other_box) in found.items():
+                    if other != name and other_score > score and iou(box.tolist(), other_box.tolist()) > 0.5:
+                        duplicate = True
+                if duplicate is False:
+                    kept[name] = (score, box)
+            found = kept
             self.get_logger().debug(f"found: {found}", throttle_duration_sec=1.0)
             for name, (score, box) in found.items():
                 xmin, ymin, xmax, ymax = box.tolist()
@@ -383,7 +406,7 @@ class ColorSeeker(Node):
     def save_pos(self, name, x_left, x_right, ymax, map_pose, scan):
         distance, space_num = self.measure(x_left, x_right, scan)
         ground = self.ground_distance(ymax)
-        if math.isfinite(distance) and map_pose is not None and math.isfinite(ground) and 0.8 < distance / ground < 1.5 and distance < 3.0:
+        if math.isfinite(distance) and map_pose is not None and math.isfinite(ground) and 0.8 < distance / ground < 1.5 and 0.6 < distance < 3.0:
             map_x, map_y, map_yaw = map_pose
             angle = scan.angle_min + space_num * scan.angle_increment
             box_x = map_x + distance * math.cos(map_yaw + angle)
