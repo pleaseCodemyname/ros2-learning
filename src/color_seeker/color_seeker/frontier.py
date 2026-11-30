@@ -18,6 +18,7 @@ class Frontier(Node):
         self.nav_client = ActionClient(self, NavigateToPose, "/navigate_to_pose")
         self.busy = False # 가는 중이면 True
         self.declare_parameter("goal_timeout", 90.0)
+        self.done = False # "탐색 끝"을 이미 알렸으면 True
         self.failed = [] # 못 간 곳들 [(x, y), ...] 아직 없음. 여러개를 담는 목록이라 빈 목록(리스트)로 시작
         self.goal_handle = None # 지금 가고 있는 goal (없으면 None)
         self.goal_start = 0.0 # goal을 보낸 시각
@@ -80,6 +81,8 @@ class Frontier(Node):
                 self.get_logger().info(f"가는 곳: ({x:.2f}, {y:.2f})")
                 self.send_goal(x, y)
                 break
+            else:
+                self.finish(big)
 
     def make_groups(self, cells):
         left = set(cells) # 아직 안 묶은 칸
@@ -144,6 +147,7 @@ class Frontier(Node):
         goal.pose.pose.position.y = y
         goal.pose.pose.orientation.w = 1.0
         self.busy = True
+        self.done = False # 다시 가기 시작했으니 끝이 아님
         self.goal_start = time.perf_counter()
         self.goal_pos = (x, y)
         future = self.nav_client.send_goal_async(goal)
@@ -189,7 +193,16 @@ class Frontier(Node):
         for pos in self.failed:
             if math.dist((x, y), pos) < 0.5:
                 return True
-        return False           
+        return False    
+
+    def finish(self, big):
+        if self.done is True:
+            return
+        self.done = True
+        if big: # 덩어리가 남았으면
+            self.get_logger().warn(f"탐색 끝: {len(big)}개 남았지만 못 감")
+        else:
+            self.get_logger().info("탐색 끝: 남은 경계 없음")
     
     
 def main(args=None):
