@@ -3,6 +3,8 @@ import time
 import math
 from rclpy.node import Node
 from rclpy.executors import ExternalShutdownException
+from rclpy.action import ActionClient
+from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid
 from rclpy.qos import QoSProfile, DurabilityPolicy
 from visualization_msgs.msg import Marker, MarkerArray
@@ -13,6 +15,8 @@ class Frontier(Node):
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.subscription = self.create_subscription(OccupancyGrid, "/map", self.map_callback, qos)
         self.marker_publisher_ = self.create_publisher(MarkerArray, "/frontiers", 10)
+        self.nav_client = ActionClient(self, NavigateToPose, "/navigate_to_pose")
+        self.busy = False # 가는 중이면 True
 
     def map_callback(self, msg):
         width = msg.info.width
@@ -59,6 +63,10 @@ class Frontier(Node):
             sphere.color.a = 1.0
             array.markers.append(sphere)
         self.marker_publisher_.publish(array)
+        if big and not self.busy:
+            x, y = self.to_map(msg, self.pick_cell(big[0]))
+            self.get_logger().info(f"가는 곳: ({x:.2f}, {y:.2f})")
+            self.send_goal(x, y)
 
     def make_groups(self, cells):
         left = set(cells) # 아직 안 묶은 칸
@@ -112,6 +120,31 @@ class Frontier(Node):
         x = origin.x + (col + 0.5) * resolution
         y = origin.y + (row + 0.5) * resolution
         return x, y
+
+    def send_goal(self, x, y):
+        if not self.nav_client.server_is_ready():
+            self.get_logger().warn("Nav2가 아직 준비 안됨")
+            return
+        goal = NavigateToPose.Goal()
+        goal.pose.header.frame_id = "map"
+        goal.pose.pose.position.x = x
+        goal.pose.pose.position.y = y
+        goal.pose.pose.orientation.w = 1.0
+        self.busy = True
+        future = self.nav_client.send_goal_async(goal)
+        future.add_done_callback(self.response_callback)
+
+    def response_callback(self, future):
+        goal_handle = future.result()
+        if not goal_handle.accepted:
+            self.get_logger().warn("goal 거절됨")
+            self.busy = False
+            return
+        goal_handle.get_result_async().add_done_callback(self.result_callback)
+
+    def result_callback(self, future):
+        self.get_logger().info(f"Nav2 결과: {future.result().status}")
+        self.busy = False
 
     
 def main(args=None):
