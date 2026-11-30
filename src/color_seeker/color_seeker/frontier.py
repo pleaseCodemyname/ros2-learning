@@ -1,5 +1,6 @@
 import rclpy
 import time
+import math
 from rclpy.node import Node
 from rclpy.executors import ExternalShutdownException
 from nav_msgs.msg import OccupancyGrid
@@ -14,27 +15,45 @@ class Frontier(Node):
     def map_callback(self, msg):
         width = msg.info.width
         height = msg.info.height
-        resolution = msg.info.resolution
-        origin = msg.info.origin.position
         unknown = msg.data.count(-1) # 모름
         free = msg.data.count(0) # 빈 칸
         wall = msg.data.count(100) # 벽
-        col = int((0.0 - origin.x) / resolution) # origin의 x
-        row = int((0.0 - origin.y) / resolution) # orogin의 y
-        index = row * width + col
-        value = msg.data[index]
         self.get_logger().info(f"지도 {width} * {height}, 모름: {unknown}, 빈 칸: {free}, 벽: {wall}")
-        self.get_logger().info(f"col: {col}, row: {row}, 번호: {index}, 값: {value}")
         cells = []
         start = time.perf_counter()
         for row in range(height):
             for col in range(width):
                 if self.is_frontier(msg, row, col):
-                    x = origin.x + (col + 0.5) * resolution
-                    y = origin.y + (row + 0.5) * resolution
-                    cells.append((x, y))
+                    cells.append((row, col))
         elapsed = time.perf_counter() - start
-        self.get_logger().info(f"경계 칸: {len(cells)}, 처음 5개: {cells[:5]}, {elapsed:.3f}초")
+        groups = self.make_groups(cells)
+        groups.sort(key=len, reverse = True)
+        big = [g for g in groups if len(g) >= 10]
+        self.get_logger().info(f"경계: {len(cells)}칸, 덩어리: {len(groups)}개, 10칸 이상: {len(big)}개, 크기: {[len(g) for g in big]}, 걸린 시간: {elapsed:.3f}초")
+        for g in big:
+            x, y = self.to_map(msg, self.pick_cell(g))
+            self.get_logger().info(f"{len(g)}칸 -> ({x:.2f}, {y:.2f})")
+
+    def make_groups(self, cells):
+        left = set(cells) # 아직 안 묶은 칸
+        groups = []
+        while left:
+            start = left.pop() # 남은 칸이 있으면
+            group = [start] # 아무 칸이나 하나 꺼냄(left에서 사라짐)
+            todo = [start]
+            while todo:
+                row, col = todo.pop()
+                for dr in (-1, 0, 1):
+                    for dc in (-1, 0, 1):
+                        r = row + dr
+                        c = col + dc
+                        near = (r, c) # 이웃 칸 하나 (r, c)
+                        if near in left:
+                            left.remove(near)
+                            group.append(near) # group: 지금 모으는 덩어리 하나 (칸들의 목록)
+                            todo.append(near) # todo: 아직 이웃을 안 본 칸들
+            groups.append(group) # groups: 다 모은 덩어리들
+        return groups
 
     def is_frontier(self, msg, row, col):
         width = msg.info.width
@@ -47,8 +66,28 @@ class Frontier(Node):
             if 0 <= r < height and 0 <= c < width and msg.data[r * width + c] == -1:
                 return True
         return False
-        
 
+    def pick_cell(self, group):
+        mean_row = sum(r for r, c in group) / len(group)
+        mean_col = sum(c for r, c in group) / len(group)
+        best = None
+        best_dist = math.inf
+        for cell in group:
+            dist = math.dist(cell, (mean_row, mean_col))
+            if dist < best_dist:
+                best = cell
+                best_dist = dist
+        return best
+
+    def to_map(self, msg, cell):
+        row, col = cell
+        origin = msg.info.origin.position
+        resolution = msg.info.resolution
+        x = origin.x + (col + 0.5) * resolution
+        y = origin.y + (row + 0.5) * resolution
+        return x, y
+
+    
 def main(args=None):
     rclpy.init(args=args)
     frontier = Frontier()
