@@ -20,6 +20,7 @@ class Frontier(Node):
         self.declare_parameter("goal_timeout", 60.0)
         self.goal_handle = None # 지금 가고 있는 goal (없으면 None)
         self.goal_start = 0.0 # goal을 보낸 시각
+        self.goal_pos = None # 목표 위치
         self.timer = self.create_timer(1.0, self.timer_callback)
 
     def map_callback(self, msg):
@@ -67,6 +68,9 @@ class Frontier(Node):
             sphere.color.a = 1.0
             array.markers.append(sphere)
         self.marker_publisher_.publish(array)
+        if self.goal_handle is not None and not self.goal_left(msg, big): # 근처 경계가 안 남았으면
+            self.get_logger().info("근처 경계가 사라져 취소")
+            self.cancel_goal()
         if big and not self.busy:
             x, y = self.to_map(msg, self.pick_cell(big[0]))
             self.get_logger().info(f"가는 곳: ({x:.2f}, {y:.2f})")
@@ -136,6 +140,7 @@ class Frontier(Node):
         goal.pose.pose.orientation.w = 1.0
         self.busy = True
         self.goal_start = time.perf_counter()
+        self.goal_pos = (x, y)
         future = self.nav_client.send_goal_async(goal)
         future.add_done_callback(self.response_callback)
 
@@ -159,8 +164,18 @@ class Frontier(Node):
         elapsed = time.perf_counter() - self.goal_start
         if elapsed > self.get_parameter("goal_timeout").value:
             self.get_logger().warn(f"{elapsed:.0f}초가 지나 취소")
-            self.goal_handle.cancel_goal_async()
-            self.goal_handle = None
+            self.cancel_goal()
+
+    def cancel_goal(self):
+        self.goal_handle.cancel_goal_async()
+        self.goal_handle = None
+
+    def goal_left(self, msg, big):
+        for g in big:
+            for cell in g:
+                if math.dist(self.to_map(msg, cell), self.goal_pos) < 0.5:
+                    return True
+        return False
             
     
 def main(args=None):
