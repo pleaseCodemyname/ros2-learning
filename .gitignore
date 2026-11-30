@@ -20,3 +20,6 @@ study_*
 
 # rosbag
 bags/
+
+# 학습 기록(로컬 전용)
+notes/
