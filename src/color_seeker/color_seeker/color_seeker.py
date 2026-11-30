@@ -7,7 +7,6 @@ import numpy as np
 import cv2
 import time
 import math
-import torch
 import os
 import json
 from rclpy.node import Node
@@ -20,7 +19,6 @@ from rclpy.action import ActionServer, CancelResponse, ActionClient
 from color_seeker_interfaces.action import GoToColor
 from color_seeker_interfaces.srv import WhereIs
 from nav_msgs.msg import Odometry
-from transformers import Owlv2Processor, Owlv2ForObjectDetection
 from rcl_interfaces.msg import ParameterDescriptor
 from tf2_ros import Buffer, TransformListener, TransformException
 from nav2_msgs.action import NavigateToPose
@@ -96,6 +94,8 @@ class ColorSeeker(Node):
         self.nav_distance = 0.0        
         self.miss_count = 0
         if self.detector == "owlv2":
+            from transformers import Owlv2Processor, Owlv2ForObjectDetection
+            import torch
             start = time.perf_counter()
             name = "google/owlv2-base-patch16-ensemble"
             self.processor = Owlv2Processor.from_pretrained(name)
@@ -122,6 +122,7 @@ class ColorSeeker(Node):
             texts = list(self.target_texts.values())
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             inputs = self.processor(text=[texts], images=rgb, return_tensors="pt").to("cuda")
+            import torch
             with torch.no_grad():
                 outputs = self.model(**inputs)
             results = self.processor.post_process_grounded_object_detection(
