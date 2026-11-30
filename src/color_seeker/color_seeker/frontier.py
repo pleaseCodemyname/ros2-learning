@@ -17,7 +17,8 @@ class Frontier(Node):
         self.marker_publisher_ = self.create_publisher(MarkerArray, "/frontiers", 10)
         self.nav_client = ActionClient(self, NavigateToPose, "/navigate_to_pose")
         self.busy = False # 가는 중이면 True
-        self.declare_parameter("goal_timeout", 60.0)
+        self.declare_parameter("goal_timeout", 90.0)
+        self.failed = [] # 못 간 곳들 [(x, y), ...] 아직 없음. 여러개를 담는 목록이라 빈 목록(리스트)로 시작
         self.goal_handle = None # 지금 가고 있는 goal (없으면 None)
         self.goal_start = 0.0 # goal을 보낸 시각
         self.goal_pos = None # 목표 위치
@@ -71,10 +72,14 @@ class Frontier(Node):
         if self.goal_handle is not None and not self.goal_left(msg, big): # 근처 경계가 안 남았으면
             self.get_logger().info("근처 경계가 사라져 취소")
             self.cancel_goal()
-        if big and not self.busy:
-            x, y = self.to_map(msg, self.pick_cell(big[0]))
-            self.get_logger().info(f"가는 곳: ({x:.2f}, {y:.2f})")
-            self.send_goal(x, y)
+        if not self.busy:
+            for g in big:
+                x, y = self.to_map(msg, self.pick_cell(g))
+                if self.is_failed(x, y):
+                    continue
+                self.get_logger().info(f"가는 곳: ({x:.2f}, {y:.2f})")
+                self.send_goal(x, y)
+                break
 
     def make_groups(self, cells):
         left = set(cells) # 아직 안 묶은 칸
@@ -155,6 +160,8 @@ class Frontier(Node):
 
     def result_callback(self, future):
         self.get_logger().info(f"Nav2 결과: {future.result().status}")
+        if future.result().status == 6: # Nav2가 포기함(ABORTED)
+            self.failed.append(self.goal_pos)
         self.busy = False
         self.goal_handle = None
 
@@ -165,6 +172,7 @@ class Frontier(Node):
         if elapsed > self.get_parameter("goal_timeout").value:
             self.get_logger().warn(f"{elapsed:.0f}초가 지나 취소")
             self.cancel_goal()
+            self.failed.append(self.goal_pos)
 
     def cancel_goal(self):
         self.goal_handle.cancel_goal_async()
@@ -176,7 +184,13 @@ class Frontier(Node):
                 if math.dist(self.to_map(msg, cell), self.goal_pos) < 0.5:
                     return True
         return False
-            
+
+    def is_failed(self, x, y):
+        for pos in self.failed:
+            if math.dist((x, y), pos) < 0.5:
+                return True
+        return False           
+    
     
 def main(args=None):
     rclpy.init(args=args)
