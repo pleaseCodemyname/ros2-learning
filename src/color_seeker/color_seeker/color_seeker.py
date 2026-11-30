@@ -68,6 +68,9 @@ class ColorSeeker(Node):
         self.blocked = False
         self.current_goal = None
         self.scan = None
+        self.turn_rate = 0.0 # 지금 도는 속도
+        self.capture_turn = 0.0 # 사진을 받은 순간의 도는 속도
+        self.capture_time = 0.0 # 사진에 적힌 시간
         self.search_points = [(4.0, 0.0), (5.0, 0.5), (0.0, 0.0)]
         self.yaw = 0.0
         self.x = 0.0
@@ -118,6 +121,8 @@ class ColorSeeker(Node):
         self.last_time = now
         capture_yaw = self.yaw # sleep(=검출)동안 로봇이 돌아서 slef.yaw가 바뀌니까, 사진을 받은 순간의 yaw를 지역 변수에 먼저 적어둠. "찍었을 때 yaw"
         capture_scan = self.scan
+        self.capture_turn = self.turn_rate
+        self.capture_time = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         map_pose = self.get_map_pose()
         frame = self.bridge.imgmsg_to_cv2(msg, 'bgr8') # msg를 -> Opencv로 바꾸는 함수: imgmsg_to_cv2
         if self.detector == "owlv2":
@@ -374,7 +379,8 @@ class ColorSeeker(Node):
         z = msg.pose.pose.orientation.z
         w = msg.pose.pose.orientation.w
         self.yaw = math.atan2(2*w*z, 1 - 2*(z**2))
-        if self.target_color is None or self.target_yaw is None:
+        self.turn_rate = msg.twist.twist.angular.z
+        if self.target_color is None or self.target_yaw is None or self.arrived:
             return
         diff = self.target_yaw - self.yaw
         diff = math.atan2(math.sin(diff), math.cos(diff))
@@ -384,7 +390,13 @@ class ColorSeeker(Node):
         elif diff < -0.065:
             cmd.angular.z = -self.get_parameter("turn_speed").value
         else:
-            if self.path_blocked() is True:
+            stop_at = self.get_parameter("stop_distance").value + self.stop_offsets.get(self.target_color, 0.0)
+            front, _ = self.measure(140, 180, self.scan) # 정면 +-20칸 
+            if self.last_distance is not None and self.last_distance < stop_at + 0.2 and front < stop_at:
+                self.target_yaw = None
+                self.arrived = True
+                self.get_logger().info(f"도착(odometry), 정면 라이다: {front:.2f}")
+            elif self.path_blocked() is True:
                 self.blocked = True
             else:
                 cmd.linear.x = self.get_parameter("forward_speed").value
@@ -410,7 +422,7 @@ class ColorSeeker(Node):
     def save_pos(self, name, score, x_left, x_right, ymax, map_pose, scan):
         distance, space_num = self.measure(x_left, x_right, scan)
         ground = self.ground_distance(ymax)
-        if math.isfinite(distance) and map_pose is not None and math.isfinite(ground) and 0.8 < distance / ground < 1.5 and 0.6 < distance < 3.0:
+        if math.isfinite(distance) and map_pose is not None and math.isfinite(ground) and 0.8 < distance / ground < 1.5 and 0.6 < distance < 3.0 and abs(self.capture_turn) < 0.7:
             map_x, map_y, map_yaw = map_pose
             angle = scan.angle_min + space_num * scan.angle_increment
             box_x = map_x + distance * math.cos(map_yaw + angle)
@@ -425,7 +437,8 @@ class ColorSeeker(Node):
             self.seen_score[name] = score
             self.seen_time[name] = time.time()
             self.seen_pos[name] = (box_x, box_y)
-            self.get_logger().debug(f"{name} 위치: ({box_x:.2f}, {box_y:.2f}), 점수: {score:.2f}, 거리: {distance:.2f}", throttle_duration_sec=1.0)
+            scan_time = scan.header.stamp.sec + scan.header.stamp.nanosec * 1e-9
+            self.get_logger().debug(f"{name} 위치: ({box_x:.2f}, {box_y:.2f}), 점수: {score:.2f}, 거리: {distance:.2f}, 회전: {self.capture_turn:.2f}, 차이: {self.capture_time - scan_time:.2f}", throttle_duration_sec=1.0)
 
     def get_map_pose(self):
         try:
