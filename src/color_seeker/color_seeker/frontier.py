@@ -5,12 +5,14 @@ from rclpy.node import Node
 from rclpy.executors import ExternalShutdownException
 from nav_msgs.msg import OccupancyGrid
 from rclpy.qos import QoSProfile, DurabilityPolicy
+from visualization_msgs.msg import Marker, MarkerArray
 
 class Frontier(Node):
     def __init__(self):
         super().__init__('frontier')
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.subscription = self.create_subscription(OccupancyGrid, "/map", self.map_callback, qos)
+        self.marker_publisher_ = self.create_publisher(MarkerArray, "/frontiers", 10)
 
     def map_callback(self, msg):
         width = msg.info.width
@@ -30,9 +32,33 @@ class Frontier(Node):
         groups.sort(key=len, reverse = True)
         big = [g for g in groups if len(g) >= 10]
         self.get_logger().info(f"경계: {len(cells)}칸, 덩어리: {len(groups)}개, 10칸 이상: {len(big)}개, 크기: {[len(g) for g in big]}, 걸린 시간: {elapsed:.3f}초")
-        for g in big:
+        array = MarkerArray()
+        clear = Marker()
+        clear.action = Marker.DELETEALL # 전에 그린 공을 모두 지움
+        array.markers.append(clear)
+        for i, g in enumerate(big):
             x, y = self.to_map(msg, self.pick_cell(g))
             self.get_logger().info(f"{len(g)}칸 -> ({x:.2f}, {y:.2f})")
+            sphere = Marker()
+            sphere.header.frame_id = "map"
+            sphere.ns = "frontiers"
+            sphere.id = i
+            sphere.type = Marker.SPHERE
+            sphere.pose.position.x = x
+            sphere.pose.position.y = y
+            sphere.pose.position.z = 0.1
+            sphere.scale.x = 0.15
+            sphere.scale.y = 0.15
+            sphere.scale.z = 0.15
+            sphere.color.r = 1.0
+            if i == 0:
+                sphere.color.g = 0.0
+            else:
+                sphere.color.g = 1.0
+            sphere.color.b = 0.0
+            sphere.color.a = 1.0
+            array.markers.append(sphere)
+        self.marker_publisher_.publish(array)
 
     def make_groups(self, cells):
         left = set(cells) # 아직 안 묶은 칸
