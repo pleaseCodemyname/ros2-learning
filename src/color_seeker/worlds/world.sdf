@@ -238,5 +238,21 @@ gz service -s /world/empty/create \
         </collision>
       </link>
     </model>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Fire Extinguisher</uri>
+      <name>fire_extinguisher</name>
+      <pose>5.0 -1.5 0.0 0 0 0</pose>
+    </include>
+    <include>
+      <static>true</static>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Construction Cone</uri>
+      <name>construction_cone</name>
+      <pose>0.9 -1.3 0.0 0 0 0</pose>
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Office Chair</uri>
+      <name>office_chair</name>
+      <pose>-1.2 1.2 0.0 0 0 0</pose>
+    </include>
   </world>
 </sdf>
