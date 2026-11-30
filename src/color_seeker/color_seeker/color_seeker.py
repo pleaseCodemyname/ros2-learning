@@ -78,6 +78,7 @@ class ColorSeeker(Node):
         self.get_logger().debug(f"{self.text_to_name}")
         self.last_time = None # None인 이유: 첫 콜백에는 "직전"이 없어서 빼기를 할 수 없음
         self.seen_time = {}
+        self.seen_score = {}
         self.memory_file = os.path.expanduser("~/.ros/color_seeker_memory.json")
         self.save_timer = self.create_timer(2.0, self.save_memory)
         self.seen_pos = {}
@@ -87,6 +88,7 @@ class ColorSeeker(Node):
             for name, item in memory.items():
                 self.seen_pos[name] = (item["x"], item["y"])
                 self.seen_time[name] = item["time"]
+                self.seen_score[name] = item.get("score", 0.0)
             self.get_logger().info(f"기억 불러옴: {self.seen_pos}")
         self.seen_yaw = {}
         self.target_yaw = None # 0개 갈래와 멈춤 갈래: 각각 publish 전에 self.target_yaw = None 추가 b/c odometry가 예전 방향으로 계속 조종하지 않게 | cx 갈래: 1단계의 지역 변수 target_yaw를 self.target_yaw에 저장. 그 아래 cx로 왼쪽/오른쪽/직진을 정하고 publish하던 부분은 지움. 이제 그 일은 odometry 콜백이 함
@@ -151,7 +153,7 @@ class ColorSeeker(Node):
                 self.get_logger().debug(f"본 것: {name} {score:.2f} 카메라 {ground:.2f} 라이다 {lidar:.2f} x {xmin:.0f}~{xmax:.0f}")
                 if ground <= 2.5:
                     self.seen_yaw[name] = capture_yaw + (160 - cx) / 320 * 1.047
-                self.save_pos(name, xmin, xmax, ymax, map_pose, capture_scan)
+                self.save_pos(name, score, xmin, xmax, ymax, map_pose, capture_scan)
         else:
             for name, (lower, upper) in self.color_ranges.items(): # items()는 딕셔너리의 (키, 값) 쌍을 하나씩 꺼내줌. 값이 튜플이라 (lower, upper)로 바로 나눠받을 수 있음
                 m = cv2.inRange(frame, lower, upper)
@@ -160,7 +162,7 @@ class ColorSeeker(Node):
                     m_cx = m_xs.mean() # 물체가 가로 몇 번째 칸에 있나
                     direction = capture_yaw + (160 - m_cx) / 320 * 1.047 # 물체가 얼마나 벗어났는지 계산하는 자리
                     self.seen_yaw[name] = direction
-                    self.save_pos(name, m_xs.min(), m_xs.max(), m_ys.max(), map_pose, capture_scan)
+                    self.save_pos(name, 1.0, m_xs.min(), m_xs.max(), m_ys.max(), map_pose, capture_scan)
         self.get_logger().debug(f"seen: {self.seen_yaw}", throttle_duration_sec=1.0)
         if self.target_color is None or self.arrived == True:
             return
@@ -211,7 +213,7 @@ class ColorSeeker(Node):
                 target_ground = self.ground_distance(top + height - 1)
                 self.last_distance = distance
                 self.miss_count = 0
-                self.save_pos(color, left, right, top + height - 1, map_pose, capture_scan)
+                self.save_pos(color, 1.0, left, right, top + height - 1, map_pose, capture_scan)
                 self.target_yaw = capture_yaw + (160 - cx) / 320 * 1.047
                 self.get_logger().info(f"cx: {cx:.0f}, target_yaw: {self.target_yaw:.2f}", throttle_duration_sec=1.0) # .0f = 소수점 아래 0자리, .2f: 소수점 아래 2자리까지만 보여주는 형식
         if area > 0 and target_ground > 2.5: # 멀리 본 건 카메라로 안 감(장애물을 안 봄) -> 못본 것으로
@@ -318,6 +320,7 @@ class ColorSeeker(Node):
                 self.get_logger().warn(f"{color}: 기억한 자리에 없음, 기억 지우기")
                 del self.seen_pos[color]
                 del self.seen_time[color]
+                self.seen_score.pop(color, None)
             if color not in self.seen_pos and time.perf_counter() - search_start > search_time:
                 if points:
                     x, y = points.pop(0)
@@ -404,7 +407,7 @@ class ColorSeeker(Node):
                 return True
         return False
 
-    def save_pos(self, name, x_left, x_right, ymax, map_pose, scan):
+    def save_pos(self, name, score, x_left, x_right, ymax, map_pose, scan):
         distance, space_num = self.measure(x_left, x_right, scan)
         ground = self.ground_distance(ymax)
         if math.isfinite(distance) and map_pose is not None and math.isfinite(ground) and 0.8 < distance / ground < 1.5 and 0.6 < distance < 3.0:
@@ -412,9 +415,17 @@ class ColorSeeker(Node):
             angle = scan.angle_min + space_num * scan.angle_increment
             box_x = map_x + distance * math.cos(map_yaw + angle)
             box_y = map_y + distance * math.sin(map_yaw + angle)
+            for (other, (x, y)) in (list(self.seen_pos.items())):
+                if other != name and math.dist((box_x, box_y), (x, y)) < 0.3 and self.seen_score.get(other, 0.0) > score:
+                    self.get_logger().info(f"내 이름: {name}, 내 점수: {score:.2f}, 상대이름: {other}, 상대 점수{self.seen_score.get(other, 0.0):.2f}", throttle_duration_sec=1.0)
+                    return
+            old = self.seen_pos.get(name)
+            if old is not None and math.dist((box_x, box_y), old) < 0.3:
+                score = max(score, self.seen_score.get(name, 0.0))       
+            self.seen_score[name] = score
             self.seen_time[name] = time.time()
             self.seen_pos[name] = (box_x, box_y)
-            self.get_logger().debug(f"{name} 위치: ({box_x:.2f}, {box_y:.2f})", throttle_duration_sec=1.0)
+            self.get_logger().debug(f"{name} 위치: ({box_x:.2f}, {box_y:.2f}), 점수: {score:.2f}, 거리: {distance:.2f}", throttle_duration_sec=1.0)
 
     def get_map_pose(self):
         try:
@@ -554,7 +565,7 @@ class ColorSeeker(Node):
     def save_memory(self):
         memory = {}
         for name, (x, y) in list(self.seen_pos.items()):
-            memory[name] = {"x": x, "y": y, "time": self.seen_time[name]}
+            memory[name] = {"x": x, "y": y, "time": self.seen_time[name], "score": self.seen_score.get(name, 0.0)}
         with open(self.memory_file, "w") as f: # "w"는 쓰기(덮어쓰기)
             json.dump(memory, f) # dump(딕셔너리 -> 글자), loads(글자 -> 딕셔너리)
 
