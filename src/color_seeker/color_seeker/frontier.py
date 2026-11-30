@@ -17,6 +17,10 @@ class Frontier(Node):
         self.marker_publisher_ = self.create_publisher(MarkerArray, "/frontiers", 10)
         self.nav_client = ActionClient(self, NavigateToPose, "/navigate_to_pose")
         self.busy = False # 가는 중이면 True
+        self.declare_parameter("goal_timeout", 60.0)
+        self.goal_handle = None # 지금 가고 있는 goal (없으면 None)
+        self.goal_start = 0.0 # goal을 보낸 시각
+        self.timer = self.create_timer(1.0, self.timer_callback)
 
     def map_callback(self, msg):
         width = msg.info.width
@@ -131,6 +135,7 @@ class Frontier(Node):
         goal.pose.pose.position.y = y
         goal.pose.pose.orientation.w = 1.0
         self.busy = True
+        self.goal_start = time.perf_counter()
         future = self.nav_client.send_goal_async(goal)
         future.add_done_callback(self.response_callback)
 
@@ -140,12 +145,23 @@ class Frontier(Node):
             self.get_logger().warn("goal 거절됨")
             self.busy = False
             return
+        self.goal_handle = goal_handle
         goal_handle.get_result_async().add_done_callback(self.result_callback)
 
     def result_callback(self, future):
         self.get_logger().info(f"Nav2 결과: {future.result().status}")
         self.busy = False
+        self.goal_handle = None
 
+    def timer_callback(self):
+        if self.goal_handle is None:
+            return
+        elapsed = time.perf_counter() - self.goal_start
+        if elapsed > self.get_parameter("goal_timeout").value:
+            self.get_logger().warn(f"{elapsed:.0f}초가 지나 취소")
+            self.goal_handle.cancel_goal_async()
+            self.goal_handle = None
+            
     
 def main(args=None):
     rclpy.init(args=args)
