@@ -23,6 +23,8 @@ from rcl_interfaces.msg import ParameterDescriptor
 from tf2_ros import Buffer, TransformListener, TransformException
 from nav2_msgs.action import NavigateToPose
 from visualization_msgs.msg import Marker, MarkerArray
+from std_msgs.msg import Bool
+from std_srvs.srv import SetBool
 
 def iou(a, b):
     ax1, ay1, ax2, ay2 = a
@@ -51,6 +53,9 @@ class ColorSeeker(Node):
         self.bridge = CvBridge()
         self.action_server = ActionServer(self, GoToColor, "go_to_color", self.execute_callback, callback_group=ReentrantCallbackGroup(), cancel_callback=self.cancel_callback)
         self.where_service = self.create_service(WhereIs, "where_is", self.where_is_callback, callback_group=MutuallyExclusiveCallbackGroup())
+        self.explore_done = False # frontier가 탐색을 끝냈으면 True
+        self.explore_client = self.create_client(SetBool, "explore", callback_group=ReentrantCallbackGroup())
+        self.explore_subscription = self.create_subscription(Bool, "/explore_done", self.explore_done_callback, 10)
         self.declare_parameter("stop_count", 70000)
         self.declare_parameter("turn_speed", 0.3)
         self.declare_parameter("forward_speed", 0.2)
@@ -595,6 +600,43 @@ class ColorSeeker(Node):
         self.get_logger().info(f"어디 있어: {request.name} -> {response.found}")
         return response
 
+    def explore(self, color, goal_handle):
+        self.explore_done = False
+        if not self.set_explore(True):
+            return None
+        while True:
+            if goal_handle.is_cancel_requested or self.current_goal is not goal_handle:
+                status = None
+                break
+            if color in self.seen_pos:
+                status = "seen"
+                break
+            if self.explore_done:
+                status = "done"
+                break
+            feedback = GoToColor.Feedback()
+            feedback.state = "exploring"
+            goal_handle.publish_feedback(feedback)
+            time.sleep(0.5)
+        self.set_explore(False)
+        time.sleep(0.5)
+        self.get_logger().info(f"탐색 결과: {status}")
+        return status
+
+    def explore_done_callback(self, msg):
+        self.explore_done = msg.data
+
+        
+    def set_explore(self, value):
+        if not self.explore_client.wait_for_service(timeout_sec=1.0):
+            self.get_logger().warn("탐색 서비스 없음")
+            return False
+        request = SetBool.Request()
+        request.data = value
+        future = self.explore_client.call_async(request)
+        while not future.done():
+            time.sleep(0.1)
+        return True
 
 def main(args=None):
     rclpy.init(args=args)
