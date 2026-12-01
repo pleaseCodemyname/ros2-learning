@@ -2,9 +2,15 @@
 
 **말로 시키면 물체를 찾아가는 로봇** (ROS 2 Jazzy + Gazebo Harmonic + Nav2 + 검출 모델 + 로컬 STT + 로컬 LLM)
 
-> "소화기 어디 있어?" → 기억한 지도 위치를 답한다 / "소화기로 가" → 옆방까지 Nav2로 가서, 앞이 막히면 물체의 다른 쪽으로 돌아가 도착한다
+> "소화기로 가" → 지도가 없어도 스스로 방을 탐색해 지도를 그리고, 소화기가 보이면 다가가 도착한다 / "소화기 어디 있어?" → 기억한 지도 위치를 답한다
 
-![demo](docs/demo_objects.gif)
+![demo](docs/demo_frontier.gif)
+
+*저장한 지도 없이 시작. 왼쪽: Gazebo, 오른쪽 위: commander, 오른쪽 아래: RViz(slam_toolbox가 그리는 지도). "소화기로 가" → 제자리에서 한 바퀴 → 안 가 본 경계로 탐색 → 옆방에서 소화기 발견, 탐색 멈춤 → 빨간 상자에 막힘 → 다른 쪽으로 돌아가 도착(`4, True`). 가운데 구간은 4배속*
+
+저장한 지도가 있을 때(AMCL)의 질문과 주행:
+
+![demo_objects](docs/demo_objects.gif)
 
 *왼쪽: Gazebo, 오른쪽 위: RViz(지도 + 기억한 물체의 노란 공과 이름표), 오른쪽 아래: commander. "소화기 어디 있어?"에 (4.84, −1.56)이라고 답하고, "소화기로 가" → 문을 지나 옆방 → 빨간 상자에 막힘 → 다른 쪽으로 돌아가 도착(`4, True`). 주행 구간은 3~4배속*
 
@@ -14,7 +20,8 @@
 - 찾는 물체: 빨강·파랑·초록 상자, 소화기, 공사 콘, 사무용 의자. 찾는 방법은 실행할 때 고른다: **글로 찾는 검출 모델**(OWLv2, `"fire extinguisher"`라는 글로 찾음, 여섯 개 전부) 또는 **색 마스크**(OpenCV, 기본값, 상자 세 개만)
 - 물체 하나하나를 ROS 2 **액션** goal로 보낸다. "빨간색으로 갔다가 파란색으로 가"처럼 여러 곳이면 차례로 간다
 - **본 물체의 지도 위치를 기억한다**: 카메라(어느 방향) + 라이다(몇 m) + tf(로봇이 지도 어디)로 계산하고, 파일에 저장해서 다시 켜도 남는다. RViz에 이름표로 보인다
-- **방 두 개를 Nav2로 오간다**: 기억이 있으면 Nav2로 물체 앞까지, 마지막은 카메라와 라이다로. 처음 찾는 물체는 둘러보기 지점을 돌며 찾고, 가는 도중 보이면 목적지를 그 물체 앞으로 바꾼다
+- **방 두 개를 Nav2로 오간다**: 기억이 있으면 Nav2로 물체 앞까지, 마지막은 카메라와 라이다로. 처음 찾는 물체는 탐색하거나(아래) 둘러보기 지점을 돌며 찾고, 가는 도중 보이면 목적지를 그 물체 앞으로 바꾼다
+- **처음 보는 곳에서는 스스로 탐색한다**: slam_toolbox가 그리는 지도에서 안 가 본 경계(frontier)를 찾아 Nav2로 가고, 찾던 물체가 보이면 탐색을 멈추고 그 물체로 간다
 - **틀린 기억과 막힌 길을 처리한다**: 기억한 자리에 없으면 기억을 지우고 다시 찾고, 앞이 막히면 닿기 전에 멈춰 물체의 다른 쪽에서 다시 다가간다
 - "멈춰", "그만"은 LLM을 거치지 않고 바로 취소한다. 모르는 말이면 하던 일을 계속하고, 가는 도중 "의자 어디 있어?"라고 물어도 하던 goal은 그대로 간다
 
@@ -29,10 +36,16 @@ flowchart LR
     C -->|go_to_color goal<br/>feedback / result| S[color_seeker<br/>액션 server]
     G[Gazebo<br/>카메라·라이다·diff-drive] -->|/camera/image /scan<br/>/odom /tf /clock /joint_states| B[ros_gz_bridge]
     B --> S
-    B --> N[Nav2<br/>AMCL·planner·controller]
+    B --> N[Nav2<br/>planner·controller]
     B --> R[robot_state_publisher]
     C <-->|where_is 서비스| S
     S -->|navigate_to_pose goal / 취소| N
+    S -->|/explore 시작·멈춤| X[frontier<br/>경계 찾기]
+    X -->|/explore_done| S
+    X -->|navigate_to_pose goal / 취소| N
+    T[slam_toolbox] -->|/map| X
+    T -->|/map, tf map→odom| N
+    B --> T
     S -->|/seen_objects 마커| V[RViz]
     S <-->|2초마다 저장, 켤 때 불러오기| F[(기억 파일 JSON)]
     S -->|/cmd_vel 카메라 주행| B
@@ -45,9 +58,11 @@ flowchart LR
 | `commander` | (음성 → 글자) → 문장 → 물체 목록 → goal을 순서대로, 질문이면 위치 묻기 | 마이크 또는 키보드, Ollama 응답 | `go_to_color` goal / 취소, `where_is` 요청 |
 | `color_seeker` | 찾기(색 마스크 또는 OWLv2) + 위치 기억 + Nav2 지시 + 마지막 카메라 주행 | `/camera/image`, `/odom`, `/scan`, tf `map → base_link`, goal | `/cmd_vel`, `navigate_to_pose` goal, feedback, result, `where_is` 응답, `/seen_objects` |
 | `robot_state_publisher` | URDF + 바퀴 각도 → 부품 tf | `/joint_states` | `/tf`, `/tf_static` |
-| Nav2 (`nav2_bringup`) | 저장한 지도에서 위치 추정(AMCL), 경로 계획, 장애물 피해 주행 | `/scan`, `/odom`, `/tf`, 지도 | `/cmd_vel`, tf `map → odom` |
+| `frontier` | 지도에서 안 가 본 경계를 골라 차례로 Nav2 goal (시킬 때만) | `/map`, `/explore` 서비스 | `navigate_to_pose` goal / 취소, `/explore_done`, `/frontiers` 마커 |
+| Nav2 (`nav2_bringup`) | 경로 계획, 장애물 피해 주행 | `/scan`, `/odom`, `/tf`, 지도 | `/cmd_vel` |
+| slam_toolbox 또는 AMCL | 탐색할 때는 slam_toolbox(지도를 그리며 위치 추정), 저장한 지도를 쓸 때는 AMCL(위치만 추정). 둘 중 하나만 켠다 | `/scan`, `/tf` | `/map`(slam), tf `map → odom` |
 
-Nav2가 운전하는 동안 `color_seeker`는 카메라 주행을 끄고(`target_color = None`) 손을 떼서, 두 쪽이 `/cmd_vel`을 동시에 보내지 않는다.
+Nav2가 운전하는 동안 `color_seeker`는 카메라 주행을 끄고(`target_color = None`) 손을 떼서, 두 쪽이 `/cmd_vel`을 동시에 보내지 않는다. Nav2 goal도 **한 번에 한 노드만** 보낸다: `color_seeker`가 `/explore`로 탐색을 시키는 동안은 `frontier`가 보내고, 탐색을 멈춘 뒤에 `color_seeker`가 보낸다.
 
 액션 인터페이스 (`color_seeker_interfaces/action/GoToColor`)
 ```
@@ -56,7 +71,7 @@ string color               # goal: red / blue / green / fire_extinguisher / traf
 bool success               # result
 ---
 int32 pixel_count          # feedback: 화면 안 목표의 칸 수(owlv2는 사각형 넓이)
-string state               # feedback: searching / navigating / approaching
+string state               # feedback: searching / exploring / navigating / approaching
 float32 distance_remaining # feedback: navigating일 때 Nav2가 알려 준 남은 경로 길이(m)
 ```
 
@@ -119,11 +134,19 @@ world(`worlds/world.sdf`): 4m × 4m 방 두 개(방 A x −2 ~ 2, 방 B x 2 ~ 6)
 1. 기억이 있으면 → 로봇에서 물체로 향하는 방향 `yaw = atan2(by − ry, bx − rx)`로, 물체에서 로봇 쪽으로 `멈출 거리 + 0.6m` 앞에 Nav2 goal(물체를 바라보는 방향까지)
 2. Nav2 도착 후, 또는 기억이 없으면 → 카메라로 찾기·다가가기(위의 판단)
 3. 다가가다 앞이 막히면 → 물체의 오른쪽·왼쪽·반대쪽(yaw + 1.57, −1.57, 3.14)으로 Nav2로 돌아가 다시 다가가기. 세 번 다 안 되면 abort
-4. 기억한 자리에서 `search_time`(18초, 한 바퀴 12.6초 + 여유) 동안 안 보이면 → 기억을 지운다
-5. 기억 없이 `search_time` 동안 못 찾으면 → 둘러보기 지점 (4.0, 0.0), (5.0, 0.5), (0.0, 0.0)으로 차례로 Nav2. 가는 동안 물체가 `seen_pos`에 생기면 Nav2를 취소하고 1번처럼 물체 앞으로 다시 Nav2
-6. 둘러보기 지점을 다 돌았는데 없으면 abort
+4. 기억한 자리에서 한 바퀴(360도, 한도 30초)를 돌아도 안 보이면 → 기억을 지운다
+5. 기억 없이 한 바퀴를 돌아도 못 찾으면 → **탐색**(`frontier`가 켜져 있을 때). 물체가 `seen_pos`에 생기면 탐색을 멈추고 1번처럼 물체 앞으로 Nav2
+6. 탐색이 끝났는데 못 찾으면 → 제자리에서 한 바퀴, 그다음 **탐색하며 지나온 자리**(서로 1.5m 이상)를 거꾸로 돌며 자리마다 한 바퀴. 그래도 없으면 abort
+7. `frontier`가 꺼져 있으면 → 정해 둔 둘러보기 지점 (4.0, 0.0), (5.0, 0.5), (0.0, 0.0)을 같은 방법으로 돈다
 
 Nav2가 가는 동안에도 0.1초마다 go_to_color의 취소 요청과 새 goal을 확인해서, 있으면 Nav2 goal까지 취소한다. feedback은 0.5초마다 `navigating`과 남은 거리를 보낸다.
+
+**탐색 (frontier)**: 지도(OccupancyGrid)의 칸은 빈 칸 0, 벽 100, 모름 −1이다.
+1. **경계 칸** = 빈 칸이면서 위·아래·왼쪽·오른쪽 중 하나가 모름인 칸
+2. 붙어 있는 경계 칸(대각선 포함 8방향)을 덩어리로 묶고, 10칸 이상인 덩어리만 남긴다
+3. 가장 큰 덩어리부터, 덩어리 평균에 **가장 가까운 경계 칸**을 목표로 Nav2 goal을 보낸다(평균 자리 자체는 벽이나 모름일 수 있다)
+4. 포기 규칙: 목표 0.5m 안의 경계가 사라지면 취소(가는 도중 이미 보였음), 90초가 지나면 취소, 시간 초과나 ABORTED된 자리는 0.5m 안을 다시 고르지 않는다
+5. 갈 곳이 없으면 `/explore_done`에 True를 한 번 보낸다
 
 **음성 입력**: `명령:`에서 Enter만 치면 `parecord`로 녹음을 시작하고, 다시 Enter를 치면 녹음을 끝내 faster-whisper(`large-v3-turbo`, GPU, `int8_float16`)로 글자로 바꾼다. 그 글자는 키보드로 친 문장과 똑같이 아래 해석으로 간다. 짧은 명령 하나에 약 0.2초.
 
@@ -154,6 +177,14 @@ Nav2가 가는 동안에도 0.1초마다 go_to_color의 취소 요청과 새 goa
 - **키보드도 남겨 둠**: Enter만 치면 음성, 글자를 치면 키보드. 마이크가 없거나 테스트할 때, 급하게 멈출 때 쓴다
 - **오래된 방향 기억**: 파랑 → 빨강 → 파랑 순서로 시키면, 세 번째 파랑에서 로봇이 제자리에서 좌우로 떨기만 했다. 기억한 파랑 방향은 파랑 근처에서 본 것이라 빨강 앞에서는 그쪽에 파랑이 없었고, 각도 차가 0 근처에서 +/−를 오가며 왼쪽·오른쪽 명령을 번갈아 보냈다. 안 보이니 기억을 고칠 기회도 없었다 → 기억한 방향에 왔는데 안 보이면 기억을 지운다. 같은 순서에서 약 22초 만에 도착
 
+**처음 보는 곳 탐색**
+
+- **한 번에 한 노드만 Nav2에 goal을**: `frontier`는 켜져 있어도 가만히 있고, `/explore`(`std_srvs/SetBool`)로 시킬 때만 움직인다. 멈춤을 시키면 가던 goal을 취소하고, goal 응답을 기다리는 사이에 멈추라고 하면 받아진 뒤 취소한다. `color_seeker`는 멈춘 뒤 0.5초 기다렸다가 자기 goal을 보낸다(frontier goal이 취소되기 전에 새 goal이 들어가면 frontier의 goal이 ABORTED로 끝나 못 가는 자리로 잘못 기억될 수 있다). 실험에서 취소 결과는 0.006~0.03초 뒤에 왔다
+- **옛 "탐색 끝"을 쓰지 않게**: 시작을 시키기 **전에** `explore_done`을 False로 지운다. 나중에 지우면 그 사이에 온 새 True까지 지울 수 있다
+- **보고도 저장하지 않았다**: 탐색이 끝날 때까지 빨간 상자를 못 찾아 사진마다 로그를 보니, 0.74~0.80m 앞에서 점수 0.67~0.95로 **6번** 보고도 한 번도 저장하지 않았다. 거리와 비율 조건은 맞아서 남은 조건은 회전 속도 0.7 미만뿐이었다(저장 안 할 때의 회전은 로그에 없어 하나씩 지워서 좁힘). Nav2의 제자리 회전(RotationShim)이 1.0 rad/s였다 → 저장 기준은 그대로 두고 Nav2 회전을 0.6으로 낮췄다. 다음 판에서 회전 −0.60인 순간 저장되어 62초에 도착
+- **시간 대신 돈 각도로 한 바퀴**: 처음 둘러보기를 18초로 정했는데, 시뮬레이션이 실제보다 느리면 18초에 한 바퀴를 못 돈다. odometry yaw의 변화를 더해 360도가 되면 끝내고, 시간은 30초 한도로만 쓴다. 더하는 콜백과 읽는 execute가 다른 스레드라 값을 0으로 되돌리지 않고 **시작할 때 값을 빼서** 쓴다
+- **라이다 탐색이 끝나도 카메라는 못 봤다**: 라이다는 360도라 방이 다 그려지면 탐색이 끝나지만 카메라는 앞 60도만 본다. 5판 중 2판이 소화기가 있는 방에 들어가고도 못 찾았다. Nav2 로그로 이동한 자리를 비교하니 두 판이 같은 길이었다 → 지나온 자리를 적어 두고 다시 돌며 한 바퀴씩 본다(아래 "탐색해서 찾기 측정")
+
 **검출 모델**
 
 - **검출은 느리고 몸은 빠르게**: OWLv2 한 번이 약 0.35초라서, 처음 구조(사진 콜백이 cx를 보고 바로 회전 명령)에서는 판단 사이에 마지막 명령을 계속 따라 목표를 지나쳤다. 모델 대신 사진 콜백에 `time.sleep(0.35)`를 넣어 재현해 보니, 원점에서 파랑까지 5초 걸리던 것이
@@ -182,7 +213,7 @@ Nav2가 가는 동안에도 0.1초마다 go_to_color의 취소 요청과 새 goa
 
 - **카메라는 맞는데 라이다가 다른 것을 잰다**: 기억 파일에 벽 근처의 의자·콘이 섞였다. 검출 오류라고 생각했지만 사각형을 로그로 보니 맞게 본 것이었다(문 너머 의자 0.69, 칸막이 너머 콘 0.43이라 점수로 못 거름). 라이다는 0.13m 높이 한 줄이라 그 방향의 칸막이나 다리 사이 벽을 쟀다 → 카메라 바닥 거리와 비교: 정상은 비율 1.02~1.31, 칸막이를 잰 경우 0.40. 검사 후 기억 위치는 모두 실제에서 약 10cm 안(이 실험에서)
 - **옮긴 물체**: 의자를 방 B로 옮기고 시키자, 예전 자리에서 문 너머 5.6m의 의자를 보고 카메라로 직진하다 칸막이에 끼었다. 바퀴는 돌고 몸은 막혀 odometry yaw가 틀어지고, 목표 방향까지 0.46 → 3.30 → −2.86으로 계속 돌았다 → 2.5m보다 먼 것은 카메라로 가지 않고, 예전 자리에서 18초 못 보면 기억을 지우고 둘러보기. 65.4초에 새 자리 도착
-- **찾을 때 너무 빨리 돌면 놓친다**: 1.0 rad/s에 1초 약 3장이면 사진 사이에 20°씩 돌아 작은 소화기를 놓치는 판이 있었다 → 0.5 rad/s + 18초. 소화기는 76초 → 88.8초로 늘었지만 놓치지 않는 쪽을 골랐다
+- **찾을 때 너무 빨리 돌면 놓친다**: 1.0 rad/s에 1초 약 3장이면 사진 사이에 20°씩 돌아 작은 소화기를 놓치는 판이 있었다 → 0.5 rad/s + 18초. 소화기는 76초 → 88.8초로 늘었지만 놓치지 않는 쪽을 골랐다(지금은 0.65 rad/s, 시간 대신 360도)
 - **빨리 돌면 저장 위치가 흩어진다**: 원점에서 제자리로 돌며 물체 4개의 저장 위치 197번을 쟀다(중앙값에서의 거리).
 
   | 회전 (rad/s) | 저장 수 | rms | 최대 |
@@ -191,7 +222,7 @@ Nav2가 가는 동안에도 0.1초마다 go_to_color의 취소 요청과 새 goa
   | 0.5 | 67 | 3.7cm | 9.1cm |
   | 1.0 | 77 | 6.1cm | 13.9cm |
 
-  방향 오차를 `회전 속도 × (사진 시각 − 라이다 시각)`과 비교하니 기울기 0.90~0.96으로, 시각 차이가 주된 원인의 하나다(상관 0.43~0.71, 1.0 rad/s에서 보정해도 오차 0.046 → 0.032 rad). 그래서 0.7 rad/s 이상이면 저장하지 않는다. 찾을 때 도는 0.5는 남긴다
+  방향 오차를 `회전 속도 × (사진 시각 − 라이다 시각)`과 비교하니 기울기 0.90~0.96으로, 시각 차이가 주된 원인의 하나다(상관 0.43~0.71, 1.0 rad/s에서 보정해도 오차 0.046 → 0.032 rad). 그래서 0.7 rad/s 이상이면 저장하지 않는다. 찾을 때 도는 속도(0.65)와 Nav2 제자리 회전(0.6)은 그보다 느리게 둔다
 
 **막힘 처리**
 
@@ -215,7 +246,7 @@ Nav2가 가는 동안에도 0.1초마다 go_to_color의 취소 요청과 새 goa
 
 ## 찾는 시간 줄이기
 
-상자만 있던 때(카메라 pitch 0.3, `search_time` 10초 · 찾기 1.0 rad/s) 잰 값이다. 지금 기본값은 물체를 놓치지 않으려고 0.5 rad/s · 18초라 더 걸린다. 같은 조건(launch 새로 켜고 2D Pose Estimate, 원점에서 빨강, `time ros2 action send_goal ...`)에서 하나씩 바꾸고 재었다. 빨강은 방 B에 있어서 원점에서 안 보인다.
+상자만 있던 때(카메라 pitch 0.3, `search_time` 10초 · 찾기 1.0 rad/s) 잰 값이다. 지금 기본값은 물체를 놓치지 않으려고 0.65 rad/s로 한 바퀴를 돌고 Nav2 제자리 회전도 1.0 → 0.6이라 더 걸린다(이 표는 다시 재지 않았다). 같은 조건(launch 새로 켜고 2D Pose Estimate, 원점에서 빨강, `time ros2 action send_goal ...`)에서 하나씩 바꾸고 재었다. 빨강은 방 B에 있어서 원점에서 안 보인다.
 
 | 바꾼 것 | 원점 → 빨강 | 이어서 초록 (방 B → 방 A) |
 |---|---|---|
@@ -226,6 +257,19 @@ Nav2가 가는 동안에도 0.1초마다 go_to_color의 취소 요청과 새 goa
 | 3'. 둘러보다 보이면 **Nav2 목적지를 상자 앞으로** | **32.0초** | **28.8초** |
 
 32초의 내용: 원점 찾기 10초 → 둘러보기 Nav2 10.5초 → 보임 → 이전 goal 취소 0.1초 → 상자 앞 Nav2 6.7초 → 카메라 3초. 찾기와 조준 속도를 나눴기 때문에 1.0 rad/s로 돌다가 목표를 봐도 지나치지 않는다(cx 319 → 175 한 방향).
+
+## 탐색해서 찾기 측정
+
+저장한 지도와 기억 없이 `fire_extinguisher` goal 하나. 판마다 Gazebo부터 새로 켜고, 시간은 시뮬레이션 시간(`/clock`), 성공은 액션 결과 SUCCEEDED **그리고** Gazebo의 실제 거리 1.0m 미만. 시뮬레이션 배속은 0.65~0.78이었다. RViz와 commander 없이 goal을 직접 보냈다.
+
+| | 바꾸기 전 | 지나온 자리 다시 보기 |
+|---|---|---|
+| 성공 | 3/5 | **5/5** |
+| 탐색 중에 봄 | 3판 (43.3, 58.6, 80.7초) | 2판 (56.9, 59.0초) |
+| 탐색이 끝날 때까지 못 봄 | 2판, 모두 실패 (83.9, 96.3초에 포기) | 3판, **모두 성공** (124.1, 137.1, 138.3초) |
+| 도착했을 때 소화기까지 실제 거리 | 0.46~0.55m | 0.46~0.54m |
+
+다시 보러 간 세 판은 모두 지나온 자리 5곳 중 첫 자리에서 찾았다. 5판씩이라 성공률로 말하기엔 적다. 바꾸기 전이면 실패했을 판을 다시 보기가 살렸다는 데까지가 이 측정이 보여 주는 것이다.
 
 ## 두 detector 비교
 
@@ -307,6 +351,15 @@ ros2 launch nav2_bringup bringup_launch.py \
   params_file:=$(ros2 pkg prefix color_seeker)/share/color_seeker/config/nav2_params.yaml \
   use_sim_time:=true
 
+# 터미널 2 (저장한 지도 대신 탐색할 때): slam_toolbox와 Nav2를 각각 다른 터미널에서. 위의 bringup_launch는 켜지 않는다
+ros2 launch slam_toolbox online_async_launch.py \
+  slam_params_file:=$(ros2 pkg prefix color_seeker)/share/color_seeker/config/slam_params.yaml \
+  use_sim_time:=true
+ros2 launch nav2_bringup navigation_launch.py \
+  params_file:=$(ros2 pkg prefix color_seeker)/share/color_seeker/config/nav2_params.yaml \
+  use_sim_time:=true
+ros2 run color_seeker frontier
+
 # 터미널 3: RViz (지도 + 기억한 물체 이름표)
 rviz2 -d $(ros2 pkg prefix color_seeker)/share/color_seeker/config/nav2_view.rviz --ros-args -p use_sim_time:=true
 
@@ -316,9 +369,11 @@ ros2 run color_seeker commander
 
 시작 위치는 `nav2_params.yaml`의 `initial_pose`가 원점으로 잡는다. Gazebo를 켜 둔 채 Nav2만 다시 켜면 로봇이 원점이 아닐 수 있으니 RViz의 "2D Pose Estimate"로 지금 있는 곳을 찍는다. Nav2 없이 켜면 지도 위치를 못 구해서 새로 기억하지 않고, 카메라로 `search_time` 동안만 찾는다.
 
+탐색할 때는 **켜기 전에** 기억 파일을 지운다. slam 지도의 원점은 그때 로봇이 출발한 자리라, 예전 지도에서 저장한 좌표와 맞는다는 보장이 없다. `frontier`만 안 켜면 정해 둔 지점을 돈다.
+
 기억을 처음부터 다시 쌓으려면 터미널 1을 끄고 `rm ~/.ros/color_seeker_memory.json`(켜 둔 채 지우면 2초 안에 다시 쓴다).
 
-끌 때는 Nav2(터미널 2)를 먼저, Gazebo(터미널 1)를 나중에 끈다. Gazebo가 먼저 꺼지면 Nav2가 Ctrl+C에도 잘 안 꺼진다.
+끌 때는 (탐색이면 frontier →) Nav2(터미널 2)를 먼저, Gazebo(터미널 1)를 나중에 끈다. Gazebo가 먼저 꺼지면 Nav2가 Ctrl+C에도 잘 안 꺼진다.
 
 `명령 (Enter만 치면 음성):`에서
 - Enter → 말하기 → Enter: 음성 명령
@@ -342,7 +397,7 @@ ros2 service call /where_is color_seeker_interfaces/srv/WhereIs "{name: 'fire_ex
 python3 src/color_seeker/tools/eval_commands.py
 ```
 
-파라미터 (`color_seeker`, 실행 중 `ros2 param set`으로 바로 반영. 값은 launch 기준): `stop_distance`(0.45m, 라이다로 멈출 거리), `stop_count`(70000, 안전장치), `turn_speed`(0.3 rad/s, 조준), `search_turn_speed`(0.5 rad/s, 안 보일 때 찾기), `forward_speed`(0.2 m/s), `search_time`(18초, 이만큼 못 찾으면 둘러보기). `detector`(color/owlv2)는 읽기 전용이라 launch 인자로만 고른다
+파라미터 (`color_seeker`, 실행 중 `ros2 param set`으로 바로 반영. 값은 launch 기준): `stop_distance`(0.45m, 라이다로 멈출 거리), `stop_count`(70000, 안전장치), `turn_speed`(0.3 rad/s, 조준), `search_turn_speed`(0.65 rad/s, 안 보일 때 찾기), `forward_speed`(0.2 m/s), `search_time`(30초, 한 바퀴를 못 돌아도 이만큼 지나면 다음으로). `detector`(color/owlv2)는 읽기 전용이라 launch 인자로만 고른다
 
 판단 간격은 사진 콜백 맨 위에서 직전 호출과의 차이를 debug 로그로 찍어 잰다(throttle 붙은 로그 간격으로 재면 1초로 보여서 틀린다)
 
@@ -357,7 +412,11 @@ python3 src/color_seeker/tools/eval_commands.py
 - **천천히 돌 때도 저장한 위치는 조금 흩어진다**: 사진과 라이다의 시각이 −0.03~0.10초 어긋난다. 0.7 rad/s 이상에서는 저장하지 않지만 0.5 rad/s에서도 최대 9cm 흩어졌다(멈춰 있을 때 0cm). 시각을 맞추는 보정은 하지 않았다
 - **틀린 거리 검사도 완전하지 않다**: 소화기가 벽 쪽 위치((5.35, −1.92), 실제 (5.0, −1.5))로 저장된 사진이 있었다. 거리 비율은 통과했고, 다시 보면 고쳐졌다. 빨리 돌 때 라이다가 좁은 소화기를 비껴간 것으로 추정하지만 그때의 회전 속도를 재지 못했다
 - **방향 기억은 "그때 그 자리에서 본 방향"**이라 로봇이 많이 움직이면 틀려진다. 지도 위치 기억 덕분에 영향은 줄었지만, Nav2 없이 쓸 때는 틀린 기억을 지우고 항상 왼쪽으로 돈다
-- **둘러보기 지점은 손으로 정한 세 곳**이다. 한 지점에서는 다른 물체 뒤가 안 보여(소화기는 (4.0, 0.0)에서 빨간 상자에 가림) 지점을 늘렸다. 지도에서 안 가 본 곳을 자동으로 고르지 않는다
+- **탐색은 라이다 기준**이다. 카메라로 본 곳과 안 본 곳을 나누지 않아서, 못 찾으면 지나온 자리로 되돌아간다(그만큼 오래 걸림). 카메라가 본 칸을 지도에 표시하면 처음부터 안 본 쪽으로 갈 수 있다
+- **경계는 가장 큰 덩어리부터** 고른다. 가까운 순서나 경로 길이는 따지지 않는다. `failed` 목록은 frontier를 끌 때까지 남는다
+- **탐색 실험은 방 두 개짜리 시뮬레이션 하나**에서, 소화기 5판씩과 빨간 상자·의자 몇 판이 전부다
+- **frontier가 탐색 중에 죽으면** `color_seeker`가 끝을 알 수 없어 취소할 때까지 기다린다
+- frontier 없이(저장한 지도) 쓸 때의 둘러보기 지점은 손으로 정한 세 곳이다
 - **막힘은 직진할 때만 검사**하고, 돌아가는 방향도 오른쪽·왼쪽·반대쪽 순서로 고정이다
 - 기억한 위치로 가는 Nav2 도중에는 목표가 보여도 그대로 간다(이미 물체 앞이 목적지라 바꾸지 않음)
 - **음성 "멈춰"는 키보드보다 느리다**: Enter → 말하기 → Enter라서 녹음 시작부터 취소까지 약 2초. 로봇이 이미 도착한 뒤에 취소가 갈 때도 있다. 급하면 키보드로 `멈춰`
@@ -365,7 +424,7 @@ python3 src/color_seeker/tools/eval_commands.py
 
 ## 다음
 
-- 둘러보기 지점을 손으로 정하는 대신 지도에서 안 가 본 경계로 가기(frontier exploration)
+- 카메라가 본 칸을 지도에 표시해서 안 본 쪽부터 탐색하기
 - 서버 하나를 C++(rclcpp)로 옮기기
 - 음성: 두 번째 Enter 대신 VAD로 말이 끝나면 자동으로 녹음 끝내기, Whisper에 자주 쓰는 단어 힌트 주기, 잘못 들었을 때 되묻기
 
@@ -375,6 +434,7 @@ python3 src/color_seeker/tools/eval_commands.py
 color_seeker/
 ├── color_seeker/color_seeker.py   # 액션·서비스 서버 + 찾기(color/owlv2) + 위치 기억 + 주행
 ├── color_seeker/commander.py      # 명령 입력(음성/키보드) + LLM 해석 + 액션·서비스 client
+├── color_seeker/frontier.py       # 안 가 본 경계 찾기 + 탐색 goal
 ├── tools/eval_commands.py         # 명령 해석 평가
 ├── tools/stt_test.py              # 마이크 녹음 → 글자 (ROS 없이)
 ├── tools/save_frame.py            # /camera/image 한 장 → /tmp/frame.png
@@ -382,9 +442,9 @@ color_seeker/
 ├── tools/detect_fast.py           # 사진 한 장에 OWLv2 (직접 호출, 시간 재기)
 ├── color_seeker/nav_client.py     # navigate_to_pose client 연습 (좌표 하나로 Nav2)
 ├── launch/color_seeker_launch.py  # Gazebo, 로봇/상자 생성, bridge, robot_state_publisher, 노드
-├── config/nav2_params.yaml        # Nav2 설정 (base_link, RotationShim + MPPI)
+├── config/nav2_params.yaml        # Nav2 설정 (base_link, RotationShim 0.6 rad/s + MPPI)
 ├── config/nav2_view.rviz          # RViz 화면 (지도 + 기억한 물체)
-├── config/slam_params.yaml        # 지도 만들 때 slam_toolbox 설정
+├── config/slam_params.yaml        # 지도 만들 때와 탐색할 때 slam_toolbox 설정
 ├── maps/room.pgm, room.yaml       # 방 두 개 지도
 ├── urdf/robot.urdf                # 카메라 + 라이다
 └── worlds/                        # world.sdf (방 두 개, sensors 시스템, Fuel 물체 3개 include), 상자 3개

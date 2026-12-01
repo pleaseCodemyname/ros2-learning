@@ -6,9 +6,9 @@ ROS2 (Jazzy) 학습 및 실습 기록입니다.
 
 **말로 시키면 물체를 찾아가는 로봇** (ROS 2 Jazzy + Gazebo Harmonic + Nav2 + 검출 모델 + 로컬 STT + 로컬 LLM)
 
-![demo](src/color_seeker/docs/demo_objects.gif)
+![demo](src/color_seeker/docs/demo_frontier.gif)
 
-"소화기 어디 있어?"에는 기억한 지도 위치를 답하고, "소화기로 가"에는 옆방까지 찾아간다. 말(로컬 STT, faster-whisper) 또는 키보드 → 로컬 LLM(Ollama)이 물체와 의도로 해석(평가 40문장 98%) → 액션 goal → 글로 찾는 검출 모델(OWLv2) + 라이다 + tf로 물체의 지도 위치를 기억 → Nav2로 이동. 물체가 옮겨졌으면 기억을 지우고 다시 찾고, 앞이 막히면 다른 쪽으로 돌아간다. 숫자로 확인한 개선: Nav2 0.9m 67초 → 7초(원인 찾기), 방 두 개에서 빨간 상자 찾기 64.6초 → 32.0초(상자만 있던 때).
+"소화기로 가"라고 하면 지도가 없어도 스스로 방을 탐색해 찾아가고, "소화기 어디 있어?"에는 기억한 지도 위치를 답한다. 말(로컬 STT, faster-whisper) 또는 키보드 → 로컬 LLM(Ollama)이 물체와 의도로 해석(평가 40문장 98%) → 액션 goal → 글로 찾는 검출 모델(OWLv2) + 라이다 + tf로 물체의 지도 위치를 기억 → Nav2로 이동. 물체가 옮겨졌으면 기억을 지우고 다시 찾고, 앞이 막히면 다른 쪽으로 돌아간다. 숫자로 확인한 개선: Nav2 0.9m 67초 → 7초(원인 찾기), 방 두 개에서 빨간 상자 찾기 64.6초 → 32.0초(상자만 있던 때), 처음 보는 지도에서 소화기 찾기 5판 중 3판 → 5판(시뮬레이션, 판마다 새로 켬).
 
 → [자세히 보기](src/color_seeker/README.md)
 
@@ -36,3 +36,4 @@ ROS2 (Jazzy) 학습 및 실습 기록입니다.
 | 11. 프로젝트 | 위 내용을 묶어 자연어 명령 → LLM → 액션 → 카메라 주행 | `src/color_seeker` |
 | 12. Nav2 | 라이다 → robot_state_publisher·/clock → slam_toolbox 지도 → Nav2 → navigate_to_pose client → color_seeker에 위치 기억·둘러보기 연결 | `src/color_seeker` |
 | 13. 물체와 기억 | Gazebo Fuel 물체, OWLv2 + 라이다 위치 기억, 기억 파일·RViz 마커, where_is 서비스, 틀린 기억과 막힘 처리 | `src/color_seeker` |
+| 14. 탐색 | 지도에서 안 가 본 경계 찾기, 포기 규칙, `/explore` 서비스로 color_seeker와 연결, 다섯 판 측정 | `src/color_seeker` |
