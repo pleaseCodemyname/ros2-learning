@@ -54,6 +54,7 @@ class ColorSeeker(Node):
         self.action_server = ActionServer(self, GoToColor, "go_to_color", self.execute_callback, callback_group=ReentrantCallbackGroup(), cancel_callback=self.cancel_callback)
         self.where_service = self.create_service(WhereIs, "where_is", self.where_is_callback, callback_group=MutuallyExclusiveCallbackGroup())
         self.explore_done = False # frontier가 탐색을 끝냈으면 True
+        self.spots = [] # 탐색하면서 지나온 자리 (x, y)
         self.explore_client = self.create_client(SetBool, "explore", callback_group=ReentrantCallbackGroup())
         self.explore_subscription = self.create_subscription(Bool, "/explore_done", self.explore_done_callback, 10)
         self.declare_parameter("stop_count", 70000)
@@ -345,6 +346,9 @@ class ColorSeeker(Node):
                     status = self.explore(color, goal_handle)
                     if status is not None: # 탐색을 했으면
                         points = [] # 정해둔 점은 안씀 (빈 리스트)
+                        if status == "done": # 탐색이 끝났으면
+                            points = self.spots[::-1] # 지나온 자리를 뒤에서부터 [::-1] 리스트를 거꾸로 한 것
+                            self.get_logger().info(f"지나온 자리 {len(points)}곳 다시 보기")
                     if status == "seen":
                         status = self.nav_to_box(color, goal_handle)
                     if status is None:
@@ -631,11 +635,21 @@ class ColorSeeker(Node):
         search_time = self.get_parameter("search_time").value
         return time.perf_counter() - search_start > search_time
 
+    def is_new_spot(self, x, y):
+        for sx, sy in self.spots:
+            if math.dist((x, y), (sx, sy)) < 1.5: # 적어둔 자리와 가까우면
+                return False
+        return True # 가까운 자리가 하나도 없음
+
     def explore(self, color, goal_handle):
         self.explore_done = False
+        self.spots = []
         if not self.set_explore(True):
             return None
         while True:
+            pose = self.get_map_pose() # (x, y, yaw) 모르면  None
+            if pose is not None and self.is_new_spot(pose[0], pose[1]):
+                self.spots.append((pose[0], pose[1]))
             if goal_handle.is_cancel_requested or self.current_goal is not goal_handle:
                 status = None
                 break
