@@ -290,6 +290,7 @@ class ColorSeeker(Node):
         search_time = self.get_parameter("search_time").value
         search_start = time.perf_counter()
         points = list(self.search_points)
+        explored = False # 탐색을 시켜봤으면 True
         turns = [1.57, -1.57, 3.14] # 오른쪽, 왼쪽, 반대쪽에서
         while not self.arrived:
             if self.current_goal is not goal_handle: # 다른 goal이 들어와서 이 goal은 더 이상 지금 goal이 아니라는 뜻, 해당 경우 target_color와 Twist를 건드리지 않고 goal_handle.abort() -> result success False -> return만 함. 공유하는 값은 이제 새 goal 것이니깐, 이렇게하면 client가 취소를 안 보내도 이전 goal이 스스로 끝남
@@ -332,7 +333,23 @@ class ColorSeeker(Node):
                 del self.seen_time[color]
                 self.seen_score.pop(color, None)
             if color not in self.seen_pos and time.perf_counter() - search_start > search_time:
-                if points:
+                if not explored:
+                    explored = True
+                    self.target_color = None
+                    self.target_yaw = None
+                    cmd = Twist()
+                    self.publisher_.publish(cmd)
+                    self.get_logger().info(f"{color} 못 찾음, 탐색 시작")
+                    status = self.explore(color, goal_handle)
+                    if status is not None: # 탐색을 했으면
+                        points = [] # 정해둔 점은 안씀 (빈 리스트)
+                    if status == "seen":
+                        status = self.nav_to_box(color, goal_handle)
+                    if status is None:
+                        continue
+                    self.target_color = color
+                    search_start = time.perf_counter()
+                elif points:
                     x, y = points.pop(0)
                     self.target_color = None
                     self.target_yaw = None
