@@ -23,6 +23,8 @@ from rcl_interfaces.msg import ParameterDescriptor
 from tf2_ros import Buffer, TransformListener, TransformException
 from nav2_msgs.action import NavigateToPose
 from visualization_msgs.msg import Marker, MarkerArray
+from std_msgs.msg import Bool
+from std_srvs.srv import SetBool
 
 def iou(a, b):
     ax1, ay1, ax2, ay2 = a
@@ -51,6 +53,10 @@ class ColorSeeker(Node):
         self.bridge = CvBridge()
         self.action_server = ActionServer(self, GoToColor, "go_to_color", self.execute_callback, callback_group=ReentrantCallbackGroup(), cancel_callback=self.cancel_callback)
         self.where_service = self.create_service(WhereIs, "where_is", self.where_is_callback, callback_group=MutuallyExclusiveCallbackGroup())
+        self.explore_done = False # frontier가 탐색을 끝냈으면 True
+        self.spots = [] # 탐색하면서 지나온 자리 (x, y)
+        self.explore_client = self.create_client(SetBool, "explore", callback_group=ReentrantCallbackGroup())
+        self.explore_subscription = self.create_subscription(Bool, "/explore_done", self.explore_done_callback, 10)
         self.declare_parameter("stop_count", 70000)
         self.declare_parameter("turn_speed", 0.3)
         self.declare_parameter("forward_speed", 0.2)
@@ -73,6 +79,7 @@ class ColorSeeker(Node):
         self.capture_time = 0.0 # 사진에 적힌 시간
         self.search_points = [(4.0, 0.0), (5.0, 0.5), (0.0, 0.0)]
         self.yaw = 0.0
+        self.turned = 0.0 # 지금까지 돈 각도를 모두 더한 값
         self.x = 0.0
         self.y = 0.0
         self.color_ranges = {"blue": (np.array([60, 0, 0]), np.array([255, 50, 50])), "green": (np.array([0, 60, 0]), np.array([50, 255, 50])), "red": (np.array([0, 0, 60]), np.array([50, 50, 255]),)}
@@ -282,9 +289,10 @@ class ColorSeeker(Node):
         self.last_distance = None
         self.target_color = goal_handle.request.color
         self.arrived = False
-        search_time = self.get_parameter("search_time").value
         search_start = time.perf_counter()
+        turn_start = self.turned
         points = list(self.search_points)
+        explored = False # 탐색을 시켜봤으면 True
         turns = [1.57, -1.57, 3.14] # 오른쪽, 왼쪽, 반대쪽에서
         while not self.arrived:
             if self.current_goal is not goal_handle: # 다른 goal이 들어와서 이 goal은 더 이상 지금 goal이 아니라는 뜻, 해당 경우 target_color와 Twist를 건드리지 않고 goal_handle.abort() -> result success False -> return만 함. 공유하는 값은 이제 새 goal 것이니깐, 이렇게하면 client가 취소를 안 보내도 이전 goal이 스스로 끝남
@@ -316,18 +324,39 @@ class ColorSeeker(Node):
                         self.miss_count = 0
                         self.target_color = color
                         search_start = time.perf_counter()
+                        turn_start = self.turned
                     continue
                 goal_handle.abort()
                 result = GoToColor.Result()
                 result.success = False
                 return result
-            if color in self.seen_pos and self.target_yaw is None and time.perf_counter() - search_start > search_time: # 기억은 있는데 지금 쫓는 방향이 없고(못 보고 있음), 한 바퀴 돌 시간이 지남
+            if color in self.seen_pos and self.target_yaw is None and self.looked_around(search_start, turn_start):
                 self.get_logger().warn(f"{color}: 기억한 자리에 없음, 기억 지우기")
                 del self.seen_pos[color]
                 del self.seen_time[color]
                 self.seen_score.pop(color, None)
-            if color not in self.seen_pos and time.perf_counter() - search_start > search_time:
-                if points:
+            if color not in self.seen_pos and self.looked_around(search_start,turn_start):
+                if not explored:
+                    explored = True
+                    self.target_color = None
+                    self.target_yaw = None
+                    cmd = Twist()
+                    self.publisher_.publish(cmd)
+                    self.get_logger().info(f"{color} 못 찾음, 탐색 시작")
+                    status = self.explore(color, goal_handle)
+                    if status is not None: # 탐색을 했으면
+                        points = [] # 정해둔 점은 안씀 (빈 리스트)
+                        if status == "done": # 탐색이 끝났으면
+                            points = self.spots[::-1] # 지나온 자리를 뒤에서부터 [::-1] 리스트를 거꾸로 한 것
+                            self.get_logger().info(f"지나온 자리 {len(points)}곳 다시 보기")
+                    if status == "seen":
+                        status = self.nav_to_box(color, goal_handle)
+                    if status is None:
+                        continue
+                    self.target_color = color
+                    search_start = time.perf_counter()
+                    turn_start = self.turned
+                elif points:
                     x, y = points.pop(0)
                     self.target_color = None
                     self.target_yaw = None
@@ -342,6 +371,7 @@ class ColorSeeker(Node):
                         continue
                     self.target_color = color
                     search_start = time.perf_counter()
+                    turn_start = self.turned
                 else:
                     self.get_logger().warn(f"{color}: 둘러보기 지점을 다 돌았는데 없음")
                     cmd = Twist()
@@ -378,7 +408,11 @@ class ColorSeeker(Node):
         self.y = msg.pose.pose.position.y
         z = msg.pose.pose.orientation.z
         w = msg.pose.pose.orientation.w
-        self.yaw = math.atan2(2*w*z, 1 - 2*(z**2))
+        yaw = math.atan2(2*w*z, 1 - 2*(z**2))
+        diff = yaw - self.yaw
+        diff = math.atan2(math.sin(diff), math.cos(diff))
+        self.turned += abs(diff)
+        self.yaw = yaw
         self.turn_rate = msg.twist.twist.angular.z
         if self.target_color is None or self.target_yaw is None or self.arrived:
             return
@@ -595,6 +629,59 @@ class ColorSeeker(Node):
         self.get_logger().info(f"어디 있어: {request.name} -> {response.found}")
         return response
 
+    def looked_around(self, search_start, turn_start):
+        if self.turned - turn_start > 2* math.pi:
+            return True
+        search_time = self.get_parameter("search_time").value
+        return time.perf_counter() - search_start > search_time
+
+    def is_new_spot(self, x, y):
+        for sx, sy in self.spots:
+            if math.dist((x, y), (sx, sy)) < 1.5: # 적어둔 자리와 가까우면
+                return False
+        return True # 가까운 자리가 하나도 없음
+
+    def explore(self, color, goal_handle):
+        self.explore_done = False
+        self.spots = []
+        if not self.set_explore(True):
+            return None
+        while True:
+            pose = self.get_map_pose() # (x, y, yaw) 모르면  None
+            if pose is not None and self.is_new_spot(pose[0], pose[1]):
+                self.spots.append((pose[0], pose[1]))
+            if goal_handle.is_cancel_requested or self.current_goal is not goal_handle:
+                status = None
+                break
+            if color in self.seen_pos:
+                status = "seen"
+                break
+            if self.explore_done:
+                status = "done"
+                break
+            feedback = GoToColor.Feedback()
+            feedback.state = "exploring"
+            goal_handle.publish_feedback(feedback)
+            time.sleep(0.5)
+        self.set_explore(False)
+        time.sleep(0.5)
+        self.get_logger().info(f"탐색 결과: {status}")
+        return status
+
+    def explore_done_callback(self, msg):
+        self.explore_done = msg.data
+
+        
+    def set_explore(self, value):
+        if not self.explore_client.wait_for_service(timeout_sec=1.0):
+            self.get_logger().warn("탐색 서비스 없음")
+            return False
+        request = SetBool.Request()
+        request.data = value
+        future = self.explore_client.call_async(request)
+        while not future.done():
+            time.sleep(0.1)
+        return True
 
 def main(args=None):
     rclpy.init(args=args)
