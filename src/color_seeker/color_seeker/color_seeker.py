@@ -78,6 +78,7 @@ class ColorSeeker(Node):
         self.capture_time = 0.0 # 사진에 적힌 시간
         self.search_points = [(4.0, 0.0), (5.0, 0.5), (0.0, 0.0)]
         self.yaw = 0.0
+        self.turned = 0.0 # 지금까지 돈 각도를 모두 더한 값
         self.x = 0.0
         self.y = 0.0
         self.color_ranges = {"blue": (np.array([60, 0, 0]), np.array([255, 50, 50])), "green": (np.array([0, 60, 0]), np.array([50, 255, 50])), "red": (np.array([0, 0, 60]), np.array([50, 50, 255]),)}
@@ -287,8 +288,8 @@ class ColorSeeker(Node):
         self.last_distance = None
         self.target_color = goal_handle.request.color
         self.arrived = False
-        search_time = self.get_parameter("search_time").value
         search_start = time.perf_counter()
+        turn_start = self.turned
         points = list(self.search_points)
         explored = False # 탐색을 시켜봤으면 True
         turns = [1.57, -1.57, 3.14] # 오른쪽, 왼쪽, 반대쪽에서
@@ -322,17 +323,18 @@ class ColorSeeker(Node):
                         self.miss_count = 0
                         self.target_color = color
                         search_start = time.perf_counter()
+                        turn_start = self.turned
                     continue
                 goal_handle.abort()
                 result = GoToColor.Result()
                 result.success = False
                 return result
-            if color in self.seen_pos and self.target_yaw is None and time.perf_counter() - search_start > search_time: # 기억은 있는데 지금 쫓는 방향이 없고(못 보고 있음), 한 바퀴 돌 시간이 지남
+            if color in self.seen_pos and self.target_yaw is None and self.looked_around(search_start, turn_start):
                 self.get_logger().warn(f"{color}: 기억한 자리에 없음, 기억 지우기")
                 del self.seen_pos[color]
                 del self.seen_time[color]
                 self.seen_score.pop(color, None)
-            if color not in self.seen_pos and time.perf_counter() - search_start > search_time:
+            if color not in self.seen_pos and self.looked_around(search_start,turn_start):
                 if not explored:
                     explored = True
                     self.target_color = None
@@ -349,6 +351,7 @@ class ColorSeeker(Node):
                         continue
                     self.target_color = color
                     search_start = time.perf_counter()
+                    turn_start = self.turned
                 elif points:
                     x, y = points.pop(0)
                     self.target_color = None
@@ -364,6 +367,7 @@ class ColorSeeker(Node):
                         continue
                     self.target_color = color
                     search_start = time.perf_counter()
+                    turn_start = self.turned
                 else:
                     self.get_logger().warn(f"{color}: 둘러보기 지점을 다 돌았는데 없음")
                     cmd = Twist()
@@ -400,7 +404,11 @@ class ColorSeeker(Node):
         self.y = msg.pose.pose.position.y
         z = msg.pose.pose.orientation.z
         w = msg.pose.pose.orientation.w
-        self.yaw = math.atan2(2*w*z, 1 - 2*(z**2))
+        yaw = math.atan2(2*w*z, 1 - 2*(z**2))
+        diff = yaw - self.yaw
+        diff = math.atan2(math.sin(diff), math.cos(diff))
+        self.turned += abs(diff)
+        self.yaw = yaw
         self.turn_rate = msg.twist.twist.angular.z
         if self.target_color is None or self.target_yaw is None or self.arrived:
             return
@@ -616,6 +624,12 @@ class ColorSeeker(Node):
             response.found = False
         self.get_logger().info(f"어디 있어: {request.name} -> {response.found}")
         return response
+
+    def looked_around(self, search_start, turn_start):
+        if self.turned - turn_start > 2* math.pi:
+            return True
+        search_time = self.get_parameter("search_time").value
+        return time.perf_counter() - search_start > search_time
 
     def explore(self, color, goal_handle):
         self.explore_done = False
