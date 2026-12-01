@@ -9,6 +9,7 @@ from nav_msgs.msg import OccupancyGrid
 from rclpy.qos import QoSProfile, DurabilityPolicy
 from visualization_msgs.msg import Marker, MarkerArray
 from std_srvs.srv import SetBool
+from std_msgs.msg import Bool
 
 class Frontier(Node):
     def __init__(self):
@@ -26,6 +27,7 @@ class Frontier(Node):
         self.goal_pos = None # 목표 위치
         self.enabled = False # 탐색하라고 시켰으면 True. 켰을 때는 안 감.
         self.explore_service = self.create_service(SetBool, "explore", self.explore_callback)
+        self.done_publisher_ = self.create_publisher(Bool, "/explore_done", 10)
         self.timer = self.create_timer(1.0, self.timer_callback)
 
     def map_callback(self, msg):
@@ -150,7 +152,7 @@ class Frontier(Node):
         goal.pose.pose.position.y = y
         goal.pose.pose.orientation.w = 1.0
         self.busy = True
-        self.done = False # 다시 가기 시작했으니 끝이 아님
+        self.set_done(False) # 다시 가기 시작했으니 끝이 아님
         self.goal_start = time.perf_counter()
         self.goal_pos = (x, y)
         future = self.nav_client.send_goal_async(goal)
@@ -203,7 +205,7 @@ class Frontier(Node):
     def finish(self, big):
         if self.done is True:
             return
-        self.done = True
+        self.set_done(True)
         if big: # 덩어리가 남았으면
             self.get_logger().warn(f"탐색 끝: {len(big)}개 남았지만 못 감")
         else:
@@ -212,12 +214,18 @@ class Frontier(Node):
     def explore_callback(self, request, response):
         self.enabled = request.data
         if self.enabled:
-            self.done = False
+            self.set_done(False)
         elif self.goal_handle is not None: # 멈추라고 했고, 가고 있는 goal이 있으면
             self.cancel_goal()
         self.get_logger().info(f"탐색 {'시작' if self.enabled else '멈춤'}")
         response.success = True
         return response
+
+    def set_done(self, value):
+        self.done = value
+        msg = Bool()
+        msg.data = value
+        self.done_publisher_.publish(msg)
     
     
 def main(args=None):
