@@ -11,6 +11,7 @@ find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
 
 add_executable(talker src/talker.cpp)
+add_executable(listener src/listener.cpp)
 target_include_directories(talker PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include/${PROJECT_NAME}>)
@@ -20,8 +21,13 @@ ament_target_dependencies(
   "rclcpp"
   "std_msgs"
 )
+ament_target_dependencies(
+  listener
+  "rclcpp"
+  "std_msgs"
+)
 
-install(TARGETS talker
+install(TARGETS talker listener
   DESTINATION lib/${PROJECT_NAME})
 
 if(BUILD_TESTING)
