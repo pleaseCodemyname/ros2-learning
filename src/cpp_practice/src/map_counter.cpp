@@ -2,6 +2,7 @@
 #include <string>
 #include "rclcpp/rclcpp.hpp"
 #include "nav_msgs/msg/occupancy_grid.hpp"
+#include <chrono>
 
 class MapCounter : public rclcpp::Node{
 public:
@@ -30,6 +31,36 @@ private:
         }
         RCLCPP_INFO(this->get_logger(), "wall_count: %d", wall_count);
         RCLCPP_INFO_STREAM(this->get_logger(), "free_count: " << free_count << ", unknown_count: " << unknown_count);
+        int width = msg.info.width;
+        int height = msg.info.height;
+        int frontier_count = 0;
+        auto start = std::chrono::steady_clock::now(); // auto는 람다 때 본 것처럼 "타입은 컴파일러가 정해라"임. 시각 타입 이름이 너무 길어서 auto로 받음.
+        for (int row = 0; row < height; row ++) { // unsigned 의미 부호가 없는(부호 = 숫자 앞의 +, -를 말함)
+            for (int col = 0; col < width; col++) { // signed(부호 있는): 음수도 담을 수 있는 정수 -> int
+                if (is_frontier(msg, row, col) == true) { // unsigned(부호 없는): 0과 양수만 담는 정수 -> size_t, uint32(지도의 width, height)
+                    frontier_count++;
+                }
+            }
+        }
+        double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); // duration<double> = "초 단위 소수로", count()가 "숫자만 꺼내기"
+        RCLCPP_INFO(this->get_logger(), "frontier_count: %d elapsed: %f", frontier_count, elapsed);
+    }
+    bool is_frontier (const nav_msgs::msg::OccupancyGrid & msg, int row, int col) {
+        int width = msg.info.width;
+        int height = msg.info.height;
+        if (msg.data[row * width + col] != 0)  {
+            return false;
+        }
+        int dr[4] = {1, -1, 0, 0}; // 행 방향 이동 4개
+        int dc[4] = {0, 0, 1, -1}; // 열 방향 이동 4개
+        for (int k = 0; k <= 3; k++){
+            int r = row + dr[k];
+            int c = col + dc[k];
+            if (0 <= r && r < height && 0 <= c && c < width && msg.data[r * width + c] == -1) {
+                return true;
+            }
+        }
+        return false;
     }
     rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr subscription_;
 };
