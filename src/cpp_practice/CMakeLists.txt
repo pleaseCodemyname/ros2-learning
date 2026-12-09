@@ -9,9 +9,11 @@ endif()
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
 
 add_executable(talker src/talker.cpp)
 add_executable(listener src/listener.cpp)
+add_executable(map_counter src/map_counter.cpp)
 target_include_directories(talker PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include/${PROJECT_NAME}>)
@@ -26,8 +28,12 @@ ament_target_dependencies(
   "rclcpp"
   "std_msgs"
 )
-
-install(TARGETS talker listener
+ament_target_dependencies(
+  map_counter
+  "rclcpp"
+  "nav_msgs"
+)
+install(TARGETS talker listener map_counter
   DESTINATION lib/${PROJECT_NAME})
 
 if(BUILD_TESTING)
