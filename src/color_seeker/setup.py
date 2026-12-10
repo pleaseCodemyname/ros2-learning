@@ -11,7 +11,7 @@ setup(
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
         ('share/color_seeker/launch', # 설치될 폴더
-            ['launch/color_seeker_launch.py']), # 복사할 파일
+            ['launch/color_seeker_launch.py', 'launch/sim_nav_launch.py']), # 복사할 파일
         ('share/color_seeker/urdf',
             ['urdf/robot.urdf']),
         ('share/color_seeker/worlds',
