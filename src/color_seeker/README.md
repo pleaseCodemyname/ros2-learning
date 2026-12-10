@@ -380,7 +380,7 @@ ros2 run color_seeker commander
 
 기억을 처음부터 다시 쌓으려면 터미널 1을 끄고 `rm ~/.ros/color_seeker_memory.json`(켜 둔 채 지우면 2초 안에 다시 쓴다).
 
-끌 때: `sim_nav_launch`는 Ctrl+C 한 번이면 된다. Nav2 컨테이너가 늦게 꺼져 15초쯤 뒤 강제 종료(`escalating to 'SIGKILL'`)될 수 있는데, 다음 실행에는 문제없다. 하나씩 켰을 때는 (frontier →) Nav2를 먼저, Gazebo(터미널 1)를 나중에 끈다. Gazebo가 먼저 꺼지면 Nav2가 Ctrl+C에도 잘 안 꺼진다.
+끌 때: `sim_nav_launch`는 Ctrl+C를 한 번 누르고 기다리면 보통 10초 안에 꺼진다. Nav2 컨테이너가 스스로 비정상 종료하거나 launch가 강제 종료(`escalating to 'SIGKILL'`)하는 로그가 나와도 다음 실행에는 문제없다. 가끔(6번 중 1번) Nav2 컨테이너가 남아 계속 안 꺼지면 다른 터미널에서 `pkill -9 -f nav2_container`로 끈다. 하나씩 켰을 때는 (frontier →) Nav2를 먼저, Gazebo(터미널 1)를 나중에 끈다. Gazebo가 먼저 꺼지면 Nav2가 Ctrl+C에도 잘 안 꺼진다.
 
 `명령 (Enter만 치면 음성):`에서
 - Enter → 말하기 → Enter: 음성 명령
