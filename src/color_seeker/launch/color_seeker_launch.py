@@ -23,5 +23,6 @@ def generate_launch_description():
         Node(package="ros_gz_sim", executable="create", arguments=["-file", green_box, "-name", "green_box", "-x", "-1.0", "-y", "0", "-z", "0.15"]), 
         Node(package="ros_gz_bridge", executable="parameter_bridge", arguments=["/camera/image@sensor_msgs/msg/Image[gz.msgs.Image","/cmd_vel@geometry_msgs/msg/Twist]gz.msgs.Twist", "/model/stt_bot/odometry@nav_msgs/msg/Odometry[gz.msgs.Odometry", "/scan@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan", "/world/empty/model/stt_bot/joint_state@sensor_msgs/msg/JointState[gz.msgs.Model", "/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock", "/model/stt_bot/tf@tf2_msgs/msg/TFMessage[gz.msgs.Pose_V" ], remappings=[("/world/empty/model/stt_bot/joint_state", "/joint_states"), ("/model/stt_bot/tf", "/tf"), ("/model/stt_bot/odometry", "/odom")]),
         Node(package="color_seeker", executable="color_seeker", parameters=[{"stop_count": 70000, "turn_speed": 0.3, "forward_speed": 0.2, "detector": LaunchConfiguration("detector"), "search_turn_speed": 0.65, "search_time": 30.0}], output="screen"), # "color": "red"는 이제 goal로 받기 때문에 필요없어짐
+        Node(package="color_seeker_cpp", executable="front_distance", output="screen"),
         Node(package="robot_state_publisher", executable="robot_state_publisher", parameters=[{"robot_description": robot_description, "use_sim_time": True}])
     ])

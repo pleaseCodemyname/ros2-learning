@@ -14,6 +14,7 @@ from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.callback_groups import ReentrantCallbackGroup, MutuallyExclusiveCallbackGroup
 from geometry_msgs.msg import Twist
 from sensor_msgs.msg import Image, LaserScan
+from std_msgs.msg import Float32
 from cv_bridge import CvBridge
 from rclpy.action import ActionServer, CancelResponse, ActionClient
 from color_seeker_interfaces.action import GoToColor
@@ -46,6 +47,7 @@ class ColorSeeker(Node):
         self.subscription = self.create_subscription(Image, '/camera/image',self.color_seeker_callback, 1, callback_group=MutuallyExclusiveCallbackGroup())
         self.odom_subscription = self.create_subscription(Odometry, "/odom", self.odom_callback, 10, callback_group=MutuallyExclusiveCallbackGroup())
         self.scan_subscription = self.create_subscription(LaserScan, "/scan", self.scan_callback, 10, callback_group=MutuallyExclusiveCallbackGroup())
+        self.front_subscription = self.create_subscription(Float32, "/front_distance", self.front_callback, 10, callback_group=MutuallyExclusiveCallbackGroup())
         self.publisher_ = self.create_publisher(Twist, '/cmd_vel', 10)
         self.marker_publisher_ = self.create_publisher(MarkerArray, "/seen_objects", 10)
         self.marker_timer = self.create_timer(1.0, self.marker_callback)
@@ -74,6 +76,7 @@ class ColorSeeker(Node):
         self.blocked = False
         self.current_goal = None
         self.scan = None
+        self.front_distance = math.inf # None이 아니라 inf로 둔 이유: 값이 아직 안 왔을 때 "앞에 아무것도 없음"으로 처리되면, front < stop_at 비교가 에러없이 False가 됨
         self.turn_rate = 0.0 # 지금 도는 속도
         self.capture_turn = 0.0 # 사진을 받은 순간의 도는 속도
         self.capture_time = 0.0 # 사진에 적힌 시간
@@ -237,7 +240,7 @@ class ColorSeeker(Node):
         stop_at = stop_distance + self.stop_offsets.get(color, 0.0)
         if area == 0: # 빨간 칸 0개: 제자리에서 왼쪽으로 천천히 회전
             if self.last_distance is not None and self.last_distance < stop_at + 0.5:       
-                front, _ = self.measure(140, 180, capture_scan) # 정면 +-20칸
+                front = self.front_distance
                 self.last_distance = front
                 self.get_logger().info(f"놓침, 정면 라이다 {front:.2f}", throttle_duration_sec=1.0)
                 if front < stop_at:
@@ -425,7 +428,7 @@ class ColorSeeker(Node):
             cmd.angular.z = -self.get_parameter("turn_speed").value
         else:
             stop_at = self.get_parameter("stop_distance").value + self.stop_offsets.get(self.target_color, 0.0)
-            front, _ = self.measure(140, 180, self.scan) # 정면 +-20칸 
+            front = self.front_distance
             if self.last_distance is not None and self.last_distance < stop_at + 0.2 and front < stop_at:
                 self.target_yaw = None
                 self.arrived = True
@@ -439,6 +442,9 @@ class ColorSeeker(Node):
 
     def scan_callback(self, msg):
         self.scan = msg
+
+    def front_callback(self, msg):
+        self.front_distance = msg.data
 
     def path_blocked(self):
         if self.scan is None:

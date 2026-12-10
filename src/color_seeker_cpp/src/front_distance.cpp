@@ -39,7 +39,7 @@ private:
         std_msgs::msg::Float32 msg_out;
         msg_out.data= distance;
         front_pub_->publish(msg_out);
-        RCLCPP_INFO(this->get_logger(),"count: %d, distance: %f", count, distance);
+        RCLCPP_INFO_THROTTLE(this->get_logger(),*this->get_clock(), 1000, "count: %d, distance: %f", count, distance);
 
     }
 };
