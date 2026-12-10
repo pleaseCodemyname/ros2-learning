@@ -56,7 +56,8 @@ flowchart LR
 | 노드 | 역할 | 입력 | 출력 |
 |---|---|---|---|
 | `commander` | (음성 → 글자) → 문장 → 물체 목록 → goal을 순서대로, 질문이면 위치 묻기 | 마이크 또는 키보드, Ollama 응답 | `go_to_color` goal / 취소, `where_is` 요청 |
-| `color_seeker` | 찾기(색 마스크 또는 OWLv2) + 위치 기억 + Nav2 지시 + 마지막 카메라 주행 | `/camera/image`, `/odom`, `/scan`, tf `map → base_link`, goal | `/cmd_vel`, `navigate_to_pose` goal, feedback, result, `where_is` 응답, `/seen_objects` |
+| `color_seeker` | 찾기(색 마스크 또는 OWLv2) + 위치 기억 + Nav2 지시 + 마지막 카메라 주행 | `/camera/image`, `/odom`, `/scan`, `/front_distance`, tf `map → base_link`, goal | `/cmd_vel`, `navigate_to_pose` goal, feedback, result, `where_is` 응답, `/seen_objects` |
+| `front_distance` (C++, `color_seeker_cpp`) | 라이다 정면 ±0.0654 rad(8칸) 중 가장 가까운 거리. color_seeker가 멈출지 정할 때 쓴다 | `/scan` | `/front_distance` |
 | `robot_state_publisher` | URDF + 바퀴 각도 → 부품 tf | `/joint_states` | `/tf`, `/tf_static` |
 | `frontier` | 지도에서 안 가 본 경계를 골라 차례로 Nav2 goal (시킬 때만) | `/map`, `/explore` 서비스 | `navigate_to_pose` goal / 취소, `/explore_done`, `/frontiers` 마커 |
 | Nav2 (`nav2_bringup`) | 경로 계획, 장애물 피해 주행 | `/scan`, `/odom`, `/tf`, 지도 | `/cmd_vel` |
@@ -332,7 +333,7 @@ pip install --user --break-system-packages "av==16.1.0" --only-binary=:all:
 export LD_LIBRARY_PATH=$HOME/.local/lib/python3.12/site-packages/nvidia/cublas/lib:$HOME/.local/lib/python3.12/site-packages/nvidia/cudnn/lib:$LD_LIBRARY_PATH
 
 cd ~/ros2_ws
-colcon build --packages-select color_seeker_interfaces color_seeker
+colcon build --packages-select color_seeker_interfaces color_seeker_cpp color_seeker
 source install/setup.bash
 
 # (detector:=owlv2를 쓸 때만) 검출 모델
@@ -341,17 +342,23 @@ source install/setup.bash
 pip install --user --break-system-packages torch --index-url https://download.pytorch.org/whl/cu128
 pip install --user --break-system-packages transformers==5.23.0 "brotli>=1.2"
 
-# 터미널 1: Gazebo + 로봇 + 상자·물체 + bridge + color_seeker (처음엔 Fuel 물체를 내려받음)
-ros2 launch color_seeker color_seeker_launch.py                    # 색 마스크 (상자만)
-ros2 launch color_seeker color_seeker_launch.py detector:=owlv2    # 검출 모델 (물체까지, 처음엔 모델을 내려받음)
+# 터미널 1: 한 번에 켜기 (처음엔 Fuel 물체를 내려받음)
+#   Gazebo + 로봇 + 상자·물체 + bridge + color_seeker + front_distance(C++)
+#   + Nav2(저장한 지도 + 이 로봇에 맞춘 설정) + RViz(지도 + 기억한 물체 이름표)
+ros2 launch color_seeker sim_nav_launch.py                    # 색 마스크 (상자만)
+ros2 launch color_seeker sim_nav_launch.py detector:=owlv2    # 검출 모델 (물체까지, 처음엔 모델을 내려받음)
 
-# 터미널 2: Nav2 (저장한 지도 + 이 로봇에 맞춘 설정)
-ros2 launch nav2_bringup bringup_launch.py \
-  map:=$(ros2 pkg prefix color_seeker)/share/color_seeker/maps/room.yaml \
-  params_file:=$(ros2 pkg prefix color_seeker)/share/color_seeker/config/nav2_params.yaml \
-  use_sim_time:=true
+# 터미널 2: 명령 입력 (launch로 켜면 stdin이 연결되지 않아 따로 실행)
+ros2 run color_seeker commander
+```
 
-# 터미널 2 (저장한 지도 대신 탐색할 때): slam_toolbox와 Nav2를 각각 다른 터미널에서. 위의 bringup_launch는 켜지 않는다
+저장한 지도 대신 처음 보는 곳을 탐색할 때는 Nav2를 slam_toolbox와 함께 따로 켜야 해서 하나씩 켠다(sim_nav_launch는 켜지 않는다).
+
+```bash
+# 터미널 1: Gazebo + 로봇 + bridge + color_seeker + front_distance(C++)
+ros2 launch color_seeker color_seeker_launch.py    # detector:=owlv2도 같음
+
+# 터미널 2: slam_toolbox, Nav2, frontier를 각각 다른 터미널에서
 ros2 launch slam_toolbox online_async_launch.py \
   slam_params_file:=$(ros2 pkg prefix color_seeker)/share/color_seeker/config/slam_params.yaml \
   use_sim_time:=true
@@ -360,10 +367,10 @@ ros2 launch nav2_bringup navigation_launch.py \
   use_sim_time:=true
 ros2 run color_seeker frontier
 
-# 터미널 3: RViz (지도 + 기억한 물체 이름표)
+# 터미널 3: RViz
 rviz2 -d $(ros2 pkg prefix color_seeker)/share/color_seeker/config/nav2_view.rviz --ros-args -p use_sim_time:=true
 
-# 터미널 4: 명령 입력 (launch로 켜면 stdin이 연결되지 않아 따로 실행)
+# 터미널 4: 명령 입력
 ros2 run color_seeker commander
 ```
 
@@ -373,7 +380,7 @@ ros2 run color_seeker commander
 
 기억을 처음부터 다시 쌓으려면 터미널 1을 끄고 `rm ~/.ros/color_seeker_memory.json`(켜 둔 채 지우면 2초 안에 다시 쓴다).
 
-끌 때는 (탐색이면 frontier →) Nav2(터미널 2)를 먼저, Gazebo(터미널 1)를 나중에 끈다. Gazebo가 먼저 꺼지면 Nav2가 Ctrl+C에도 잘 안 꺼진다.
+끌 때: `sim_nav_launch`는 Ctrl+C 한 번이면 된다. Nav2 컨테이너가 늦게 꺼져 15초쯤 뒤 강제 종료(`escalating to 'SIGKILL'`)될 수 있는데, 다음 실행에는 문제없다. 하나씩 켰을 때는 (frontier →) Nav2를 먼저, Gazebo(터미널 1)를 나중에 끈다. Gazebo가 먼저 꺼지면 Nav2가 Ctrl+C에도 잘 안 꺼진다.
 
 `명령 (Enter만 치면 음성):`에서
 - Enter → 말하기 → Enter: 음성 명령
@@ -442,6 +449,7 @@ color_seeker/
 ├── tools/detect_fast.py           # 사진 한 장에 OWLv2 (직접 호출, 시간 재기)
 ├── color_seeker/nav_client.py     # navigate_to_pose client 연습 (좌표 하나로 Nav2)
 ├── launch/color_seeker_launch.py  # Gazebo, 로봇/상자 생성, bridge, robot_state_publisher, 노드
+├── launch/sim_nav_launch.py       # 위 launch + Nav2(저장한 지도) + RViz 한 번에
 ├── config/nav2_params.yaml        # Nav2 설정 (base_link, RotationShim 0.6 rad/s + MPPI)
 ├── config/nav2_view.rviz          # RViz 화면 (지도 + 기억한 물체)
 ├── config/slam_params.yaml        # 지도 만들 때와 탐색할 때 slam_toolbox 설정
@@ -449,4 +457,5 @@ color_seeker/
 ├── urdf/robot.urdf                # 카메라 + 라이다
 └── worlds/                        # world.sdf (방 두 개, sensors 시스템, Fuel 물체 3개 include), 상자 3개
 color_seeker_interfaces/action/GoToColor.action, srv/WhereIs.srv
+color_seeker_cpp/src/front_distance.cpp   # /scan → 정면 최소 거리 /front_distance (C++)
 ```
