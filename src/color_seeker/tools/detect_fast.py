@@ -1,26 +1,44 @@
 import time
 import torch
 from PIL import Image
-from transformers import Owlv2Processor, Owlv2ForObjectDetection # Owlv2Processor: 사진과 글을 숫자로 바꾸고, 결과 숫자를 사각형으로 되돌림. | Owlv2ForObjectDetection: 모델 자체
+from transformers import (
+    Owlv2Processor,
+    Owlv2ForObjectDetection,
+)  # Owlv2Processor: 사진과 글을 숫자로 바꾸고, 결과 숫자를 사각형으로 되돌림. | Owlv2ForObjectDetection: 모델 자체
 
-name = "google/owlv2-base-patch16-ensemble"
+name = 'google/owlv2-base-patch16-ensemble'
 processor = Owlv2Processor.from_pretrained(name)
-model = Owlv2ForObjectDetection.from_pretrained(name).to("cuda") # .to("cuda"): 모델 숫자를 GPU 메모리로 옮김. pipeline의 devcie=0이 해주던 일
+model = Owlv2ForObjectDetection.from_pretrained(name).to(
+    'cuda'
+)  # .to("cuda"): 모델 숫자를 GPU 메모리로 옮김. pipeline의 devcie=0이 해주던 일
 
-image = Image.open("/tmp/frame.png")
-labels = [["fire extinguisher", "traffic cone", "office chair"]] # 대괄호가 두겹. 사진 여러 장을 한 번에 넣을 수 있게 만든 함수라, "사진 1장에 대한 글 목록"을 바깥 목록에 한 번 더 사용.
+image = Image.open('/tmp/frame.png')
+labels = [
+    ['fire extinguisher', 'traffic cone', 'office chair']
+]  # 대괄호가 두겹. 사진 여러 장을 한 번에 넣을 수 있게 만든 함수라, "사진 1장에 대한 글 목록"을 바깥 목록에 한 번 더 사용.
 for _ in range(5):
     start = time.perf_counter()
-    inputs = processor(text=labels, images=image, return_tensors="pt").to("cuda") # return_tensors="pt": 결과를 PyTorch 텐서(GPU에 올릴 수 있는 숫자표)로 달라는 뜻 | 입력에도 .to("cuda"): 모델이 GPU에 있으니 입력 숫자도 GPU로 옮겨야함. 둘 중 하나라도 빠지면 "다른 장치에 있다"는 에러가 남.
-    with torch.no_grad(): # 학습할 때만 필요한 계산(기울기)을 끄는 블록. 여기서는 쓰기만 하니까 꺼서 빠르게 함.
-        outputs = model(**inputs) # model(**inputs): inputs는 딕셔너리(pixel_values, input_ids 등). **는 딕셔너리의 칸을 이름=값 인자로 풀어서 넘김
+    inputs = processor(
+        text=labels, images=image, return_tensors='pt'
+    ).to(
+        'cuda'
+    )  # return_tensors="pt": 결과를 PyTorch 텐서(GPU에 올릴 수 있는 숫자표)로 달라는 뜻 | 입력에도 .to("cuda"): 모델이 GPU에 있으니 입력 숫자도 GPU로 옮겨야함. 둘 중 하나라도 빠지면 "다른 장치에 있다"는 에러가 남.
+    with (
+        torch.no_grad()
+    ):  # 학습할 때만 필요한 계산(기울기)을 끄는 블록. 여기서는 쓰기만 하니까 꺼서 빠르게 함.
+        outputs = model(
+            **inputs
+        )  # model(**inputs): inputs는 딕셔너리(pixel_values, input_ids 등). **는 딕셔너리의 칸을 이름=값 인자로 풀어서 넘김
     results = processor.post_process_grounded_object_detection(
-        outputs, threshold=0.05, target_sizes=[(240, 320)], text_labels=labels)[0] # target_sizes=[(240, 320)]: 원래 사진 크기를(세로, 가로) 순서로 줌. frame.shape와 같은 순서. 이걸 줘야 box가 320x240칸 번호로 나옴. 끝의 [0]은 사진 1장의 결과만 꺼내는 것
+        outputs, threshold=0.05, target_sizes=[(240, 320)], text_labels=labels
+    )[
+        0
+    ]  # target_sizes=[(240, 320)]: 원래 사진 크기를(세로, 가로) 순서로 줌. frame.shape와 같은 순서. 이걸 줘야 box가 320x240칸 번호로 나옴. 끝의 [0]은 사진 1장의 결과만 꺼내는 것
     print(time.perf_counter() - start)
     # print(results)
 
 found = {}
-for score, label, box in zip(results["scores"], results["text_labels"], results["boxes"]):
+for score, label, box in zip(results['scores'], results['text_labels'], results['boxes']):
     score = score.item()
     if label not in found or score > found[label][0]:
         found[label] = (score, box)
@@ -28,4 +46,3 @@ for label, (score, box) in found.items():
     xmin, ymin, xmax, ymax = box.tolist()
     cx = (xmin + xmax) / 2
     print(label, score, cx)
-        

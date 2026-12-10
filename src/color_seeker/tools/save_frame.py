@@ -10,28 +10,33 @@ from rclpy.executors import ExternalShutdownException
 from cv_bridge import CvBridge
 from sensor_msgs.msg import Image
 
+
 class SaveFrame(Node):
     def __init__(self):
         super().__init__('save_frame')
-        self.subscription = self.create_subscription(Image, "/camera/image", self.save_frame_callback, 10)
+        self.subscription = self.create_subscription(
+            Image, '/camera/image', self.save_frame_callback, 10
+        )
         self.bridge = CvBridge()
 
     def save_frame_callback(self, msg):
         frame = self.bridge.imgmsg_to_cv2(msg, 'bgr8')
-        cv2.imwrite("/tmp/frame.png", frame)
-        self.get_logger().info(f"저장: {frame.shape}")
+        cv2.imwrite('/tmp/frame.png', frame)
+        self.get_logger().info(f'저장: {frame.shape}')
         rclpy.shutdown()
+
 
 def main(args=None):
     rclpy.init(args=args)
     save_frame = SaveFrame()
     try:
         rclpy.spin(save_frame)
-    except(KeyboardInterrupt, ExternalShutdownException):
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         save_frame.destroy_node()
         rclpy.try_shutdown()
 
-if __name__ == "__main__":
+
+if __name__ == '__main__':
     main()
