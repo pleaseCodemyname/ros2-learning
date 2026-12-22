@@ -1,5 +1,5 @@
-#ifndef GRID_PLANNER__STRAIGHT_LINE_PLANNER_HPP_
-#define GRID_PLANNER__STRAIGHT_LINE_PLANNER_HPP_
+#ifndef GRID_PLANNER__ASTAR_PLANNER_HPP_
+#define GRID_PLANNER__ASTAR_PLANNER_HPP_
 
 #include <memory>
 #include <string>
@@ -15,13 +15,13 @@
 namespace grid_planner
 {
 
-  // 시작점에서 목표까지 직선만 그리는 플래너 (플러그인 틀 연습용)
+  // costmap 위 8방향 A* 전역 플래너 (곧게 10, 대각선 14 + 칸 비용, 253 이상은 못 감)
   // 빈칸 ①: 상속받을 부모 클래스 이름 (namespace까지)
-  class StraightLinePlanner : public nav2_core::GlobalPlanner
+  class AstarPlanner : public nav2_core::GlobalPlanner
   {
   public:
-    StraightLinePlanner() = default;
-    ~StraightLinePlanner() = default; // 소멸자
+    AstarPlanner() = default;
+    ~AstarPlanner() = default; // 소멸자
 
     // 빈칸 ②: 함수 5개 선언
     // /opt/ros/jazzy/include/nav2_core/global_planner.hpp 에서 5개를 그대로 복사한 뒤
@@ -65,9 +65,8 @@ namespace grid_planner
     std::shared_ptr<nav2_costmap_2d::Costmap2DROS> costmap_ros_; // 지도(costmap)
     std::string name_;                                           // 플러그인 이름 (GridBased)
     std::string global_frame_;                                   // 경로의 좌표계 (map)
-    double interval_{0.1};                                       // 직선 위 점 간격 (m)
   };
 
 } // namespace grid_planner
 
-#endif // GRID_PLANNER__STRAIGHT_LINE_PLANNER_HPP_
+#endif // GRID_PLANNER__ASTAR_PLANNER_HPP_

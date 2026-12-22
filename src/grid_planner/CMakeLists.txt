@@ -23,7 +23,7 @@ find_package(tf2_ros REQUIRED)
 # 1. 플러그인 라이브러리 만들기 (SHARED = 실행할 때 불러오는 .so 파일)
 #    빈칸 ①: 라이브러리 이름 (planner_plugin.xml의 library path와 같게)
 #    빈칸 ②: 빌드할 .cpp 파일 경로 (패키지 폴더 기준)
-add_library(grid_planner SHARED src/straight_line_planner.cpp)
+add_library(grid_planner SHARED src/astar_planner.cpp)
 
 # 2. 헤더 위치 알려 주기 (빌드할 때는 include/, 설치 후에는 install/.../include)
 target_include_directories(grid_planner PUBLIC

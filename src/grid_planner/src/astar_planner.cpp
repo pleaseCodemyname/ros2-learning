@@ -1,4 +1,4 @@
-#include "grid_planner/straight_line_planner.hpp"
+#include "grid_planner/astar_planner.hpp"
 #include <vector>
 #include <cmath>
 #include <functional>
@@ -13,7 +13,7 @@ using T = std::tuple<int, int, int, int>;
 namespace grid_planner
 {
 
-  void StraightLinePlanner::configure(
+  void AstarPlanner::configure(
       const rclcpp_lifecycle::LifecycleNode::WeakPtr &parent,
       std::string name, std::shared_ptr<tf2_ros::Buffer> /*tf*/,
       std::shared_ptr<nav2_costmap_2d::Costmap2DROS> costmap_ros)
@@ -23,30 +23,25 @@ namespace grid_planner
     costmap_ros_ = costmap_ros;
     global_frame_ = costmap_ros_->getGlobalFrameID(); // "map"
 
-    // nav2_params.yaml의 GridBased.interval 값을 읽음 (없으면 0.1)
-    nav2_util::declare_parameter_if_not_declared(
-        node_, name_ + ".interval", rclcpp::ParameterValue(0.1));
-    node_->get_parameter(name_ + ".interval", interval_);
-
-    RCLCPP_INFO(node_->get_logger(), "StraightLinePlanner configure: interval=%.2f", interval_);
+    RCLCPP_INFO(node_->get_logger(), "AstarPlanner configure");
   }
 
-  void StraightLinePlanner::cleanup()
+  void AstarPlanner::cleanup()
   {
-    RCLCPP_INFO(node_->get_logger(), "StraightLinePlanner cleanup");
+    RCLCPP_INFO(node_->get_logger(), "AstarPlanner cleanup");
   }
 
-  void StraightLinePlanner::activate()
+  void AstarPlanner::activate()
   {
-    RCLCPP_INFO(node_->get_logger(), "StraightLinePlanner activate");
+    RCLCPP_INFO(node_->get_logger(), "AstarPlanner activate");
   }
 
-  void StraightLinePlanner::deactivate()
+  void AstarPlanner::deactivate()
   {
-    RCLCPP_INFO(node_->get_logger(), "StraightLinePlanner deactivate");
+    RCLCPP_INFO(node_->get_logger(), "AstarPlanner deactivate");
   }
 
-  nav_msgs::msg::Path StraightLinePlanner::createPlan(
+  nav_msgs::msg::Path AstarPlanner::createPlan(
       const geometry_msgs::msg::PoseStamped &start,
       const geometry_msgs::msg::PoseStamped &goal,
       std::function<bool()> /*cancel_checker*/)
@@ -55,7 +50,7 @@ namespace grid_planner
     path.header.stamp = node_->now();
     path.header.frame_id = global_frame_;
 
-    // 시작 (x0, y0) → 목표 (x1, y1) 직선 위에 interval_ 간격으로 점을 찍는다
+    // costmap 위 8방향 A*: 시작·목표를 칸 번호로 바꾸고, 칸을 펼쳐 목표까지 가장 싼 길을 찾는다
     nav2_costmap_2d::Costmap2D *costmap = costmap_ros_->getCostmap(); // nav2_costmap_2d::Costmap2D*(포인터)를 돌려줌.
     unsigned int size_x = costmap->getSizeInCellsX();
     unsigned int size_y = costmap->getSizeInCellsY();
@@ -151,4 +146,4 @@ namespace grid_planner
 
 // 이 클래스를 nav2_core::GlobalPlanner 플러그인으로 등록 (pluginlib가 이름으로 찾아 불러옴)
 #include "pluginlib/class_list_macros.hpp"
-PLUGINLIB_EXPORT_CLASS(grid_planner::StraightLinePlanner, nav2_core::GlobalPlanner)
+PLUGINLIB_EXPORT_CLASS(grid_planner::AstarPlanner, nav2_core::GlobalPlanner)
