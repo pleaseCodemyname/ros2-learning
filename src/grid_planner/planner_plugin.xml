@@ -1,0 +1,7 @@
+<!-- 빈칸 ①: 라이브러리 이름 (CMakeLists.txt의 add_library 이름과 같게. 이 패키지는 패키지 이름과 같은 grid_planner로 할 거예요) -->
+<library path="grid_planner">
+  <!-- 빈칸 ②: type = 우리 클래스 (namespace::클래스), base_class_type = 부모 클래스 (namespace::클래스) -->
+  <class type="grid_planner::StraightLinePlanner" base_class_type="nav2_core::GlobalPlanner">
+    <description>시작점에서 목표까지 직선 경로 (플러그인 틀 연습용)</description>
+  </class>
+</library>
