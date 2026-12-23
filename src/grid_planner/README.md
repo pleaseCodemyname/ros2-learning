@@ -61,9 +61,27 @@ python3 src/grid_planner/tools/plan_compare.py 20 3
 
 로봇 주행에 직접 쓰려면 `src/color_seeker/config/nav2_params.yaml`의 `GridBased:` 아래 `plugin:`을 `"grid_planner::AstarPlanner"`로 바꾸고 color_seeker를 다시 빌드한다. 켜질 때 로그에 `Created global planner plugin … of type grid_planner::AstarPlanner`가 나오면 올라간 것이다.
 
+## 실패 알리기
+
+처음에는 실패를 알리지 않았다. 지도 밖 목표 (20, 0)을 주면 칸 번호 (440, 42)가 가로 161칸을 넘었는데도 그대로 진행했다. A*는 목표를 만나지 못해 12370칸을 다 펼쳤고, 배열 범위 밖의 `dist`·`parent` 값(에러 없이 읽힌 쓰레기 값)을 따라 77점짜리 엉뚱한 경로를 만든 뒤 `SUCCEEDED`로 끝났다.
+
+지금은 `nav2_core/planner_exceptions.hpp`의 예외를 던져 planner_server가 액션을 실패(ABORTED)로 끝내고 이유를 `error_code`로 알린다.
+
+| 상황 | 검사 | 예외 | error_code |
+|---|---|---|---|
+| 시작이 지도 밖 | `worldToMap`이 false | `StartOutsideMapBounds` | 203 |
+| 목표가 지도 밖 | `worldToMap`이 false | `GoalOutsideMapBounds` | 204 |
+| 시작이 벽 | 시작 칸 cost == 254 | `StartOccupied` | 205 |
+| 목표가 벽이거나 너무 가까움 | 목표 칸 cost ≥ 253 | `GoalOccupied` | 206 |
+| 목표까지 길이 없음 | A* 뒤 목표 칸 `dist`가 처음 값(1e9) 그대로 | `NoValidPathCouldBeFound` | 208 |
+
+시작은 254(벽)일 때만 실패로 본다. 로봇이 벽에 붙어 서 있으면 시작 칸이 253일 수 있고, A*는 시작 칸의 cost를 보지 않고 출발하기 때문이다. 목표는 A*가 들어가지 않는 기준(253 이상)과 같게 맞췄다.
+
+확인: 지도 밖 (20, 0) → ABORTED, 벽 (1.985, −1.465) cost 254 → ABORTED, 정상 (4.3, 1.0) → 고치기 전과 같은 4437 pops, 87칸.
+
 ## 한계
 
-- 목표까지 길이 없으면 실패를 알리지 않고 목표 한 점짜리 경로를 돌려준다(`dist`가 그대로 1e9인지 검사하지 않음). 시작·목표가 지도 밖인지(`worldToMap`의 false)도 로그로만 찍는다
+- 길이 없는 경우(`NoValidPathCouldBeFound`)는 이 지도에서 시험하지 못했다. 시작과 이어지지 않는 빈칸 78개가 모두 벽 틈이라 inflation 때문에 cost가 253 이상이 되어 `GoalOccupied`에서 먼저 걸린다
 - 경로가 45° 단위라 꺾이는 곳이 각지다. 경로를 부드럽게 다듬는 단계(smoother)는 없다
 - 계획 중 취소(`cancel_checker`)를 보지 않는다. 지도가 161 × 85칸이라 1 ms 안에 끝나서 지금은 문제가 없다
 - 시뮬레이션에서만 확인했다

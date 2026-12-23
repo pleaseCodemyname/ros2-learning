@@ -5,6 +5,7 @@
 #include <tuple>
 #include <queue>
 #include <algorithm>
+#include "nav2_core/planner_exceptions.hpp"
 
 #include "nav2_util/node_utils.hpp"
 
@@ -64,12 +65,23 @@ namespace grid_planner
     bool start_ok = costmap->worldToMap(x0, y0, sx, sy); // 가로 위치, 세로 위치, 칸 번호를 받을 가로 변수, 칸 번호를 받을 세로 변수
     unsigned int gx, gy;                                 // 칸 번호 변수 이름
     bool goal_ok = costmap->worldToMap(x1, y1, gx, gy);  // 가로 시작 위치, 세로 시작 위치, 칸 번호 가로, 칸 번호 세로
+    if (!start_ok) {
+      throw nav2_core::StartOutsideMapBounds("시작이 맵 밖입니다.");
+    }
+    if (!goal_ok) {
+      throw nav2_core::GoalOutsideMapBounds("목표가 맵 밖입니다.");
+    }
     unsigned char start_cost = costmap->getCost(sx, sy);
     unsigned char goal_cost = costmap->getCost(gx, gy);
     RCLCPP_INFO(node_->get_logger(),
                 "map %u x %u, res %.3f | start (%u,%u) ok=%d cost=%d | goal (%u,%u) ok=%d cost=%d",
                 size_x, size_y, res, sx, sy, start_ok, (int)start_cost, gx, gy, goal_ok, (int)goal_cost);
-
+    if (start_cost == 254) {
+      throw nav2_core::StartOccupied("시작이 벽 안입니다.");
+    }
+    if (goal_cost >= 253) {
+        throw nav2_core::GoalOccupied("목표가 벽 안이거나 벽에 너무 가깝습니다.");
+    }
     int dr[8] = {-1, 1, 0, 0, -1, -1, 1, 1};
     int dc[8] = {0, 0, -1, 1, -1, 1, -1, 1};
     std::vector<std::vector<int>> dist(size_y, std::vector<int>(size_x, (int)1e9));
@@ -115,6 +127,9 @@ namespace grid_planner
       }
     }
     RCLCPP_INFO(node_->get_logger(), "A*: pops %d, goal cost %d", pops, dist[gy][gx]);
+    if (dist[gy][gx] == (int)1e9 ) {
+      throw nav2_core::NoValidPathCouldBeFound("목표까지 길이 없습니다.");
+    }
     std::vector<std::pair<int, int>> cells; // 경로 칸들 (세로, 가로)
     int cy = (int)gy; // 지금 칸: 목표 칸(gx, gy)에서 시작
     int cx = (int)gx; 
