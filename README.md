@@ -12,10 +12,18 @@ ROS2 (Jazzy) 학습 및 실습 기록입니다.
 
 → [자세히 보기](src/color_seeker/README.md)
 
+## 프로젝트: [grid_planner](src/grid_planner/README.md)
+
+**Nav2 전역 플래너 플러그인을 C++로 직접 구현** (`nav2_core::GlobalPlanner`, costmap 위 8방향 A*)
+
+처음 만든 4방향 A*는 계단 모양 경로 때문에 컨트롤러(MPPI)가 물체 옆에서 멈췄고, 같은 목표에서 NavFn은 지나가는 것을 보고 대각선 이동을 넣어 해결했다(원점 → (4.3, 1.0) 19.1초 도착). 같은 지도의 시작·목표 20쌍에서 NavFn과 비교: 둘 다 20/20 성공, 경로는 3% 길지만 장애물에서 더 떨어진 길(경로 위 최대 cost 49 vs 50~58), 계획 시간은 Release 빌드 기준 약 1 ms(최적화 없이 빌드됐을 때 8 ms).
+
+→ [자세히 보기](src/grid_planner/README.md)
+
 ## 환경
 - Windows + WSL2 (Ubuntu 24.04), RTX 5060 Ti 16GB
 - ROS 2 Jazzy, Gazebo Harmonic (gz sim 8)
-- Python, OpenCV, Ollama (llama3.1:8b), faster-whisper, OWLv2, Nav2, slam_toolbox
+- Python, C++(rclcpp), OpenCV, Ollama (llama3.1:8b), faster-whisper, OWLv2, Nav2, slam_toolbox
 
 ## 학습 과정
 
@@ -37,3 +45,5 @@ ROS2 (Jazzy) 학습 및 실습 기록입니다.
 | 12. Nav2 | 라이다 → robot_state_publisher·/clock → slam_toolbox 지도 → Nav2 → navigate_to_pose client → color_seeker에 위치 기억·둘러보기 연결 | `src/color_seeker` |
 | 13. 물체와 기억 | Gazebo Fuel 물체, OWLv2 + 라이다 위치 기억, 기억 파일·RViz 마커, where_is 서비스, 틀린 기억과 막힘 처리 | `src/color_seeker` |
 | 14. 탐색 | 지도에서 안 가 본 경계 찾기, 포기 규칙, `/explore` 서비스로 color_seeker와 연결, 다섯 판 측정 | `src/color_seeker` |
+| 15. C++ | rclcpp talker/listener, QoS(transient_local)로 지도 받기, service·action 서버, 라이다 정면 거리 노드를 C++로 옮겨 color_seeker에 연결 | `src/cpp_practice`, `src/color_seeker_cpp` |
+| 16. 경로 계획 | 격자에서 Dijkstra → A*(동점 처리로 꺼내는 칸 10000 → 199) → Nav2 플래너 플러그인, NavFn과 비교 측정 | `src/grid_planner` |
